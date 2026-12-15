@@ -1,0 +1,7 @@
+node_modules
+dist
+coverage
+
+# Conexão real com o VR e chaves de produção nunca vão para o git
+.env*.local
+.env.production

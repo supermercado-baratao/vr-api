@@ -1,0 +1,21 @@
+# Postgres local com o subconjunto do esquema do VR (database/vr-schema.sql),
+# para desenvolvimento e testes e2e. Nunca é o banco real do VR.
+services:
+  postgres:
+    image: postgres:14.19-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: vr
+    ports:
+      - 5434:5432
+    volumes:
+      - ./database/init.sh:/docker-entrypoint-initdb.d/init.sh:ro
+      - ./database/vr-schema.sql:/docker-entrypoint-initdb.d/sql/vr-schema.sql:ro
+      - ./database/seed.sql:/docker-entrypoint-initdb.d/sql/seed.sql:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U postgres -d vr_test']
+      interval: 2s
+      timeout: 5s
+      retries: 30

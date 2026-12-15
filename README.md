@@ -1,0 +1,253 @@
+# vr-api
+
+API REST **somente leitura** sobre o banco do ERP **VR Software** (PostgreSQL), para os apps da loja consultarem produtos, preços e conferirem ofertas sem exportar planilhas. Construída com **NestJS 12** e **Fastify**, na mesma estrutura do `nest-api-petrus-dev`.
+
+A API nunca escreve no VR: o banco é o mesmo dos PDVs da loja.
+
+## Stack
+
+- NestJS 12 + Fastify
+- PostgreSQL via `pg` (node-postgres), com SQL parametrizado nos repositories
+- Autenticação dos apps clientes por API key
+- `class-validator` / `class-transformer`
+- Swagger (`@nestjs/swagger`)
+- Rate limit (`@nestjs/throttler`) e security headers nativos do NestJS
+- Logs estruturados com `nestjs-pino` e health check com `@nestjs/terminus`
+- Jest + testes e2e com `app.inject` contra um Postgres local com o esquema do VR
+- ESLint, Prettier, Husky, lint-staged e commitlint (emoji convention)
+
+## Pré-requisitos
+
+- Node.js 24 (`nvm use`, ver `.nvmrc`)
+- pnpm 11
+- Docker (para o Postgres local)
+
+## Como rodar
+
+```bash
+pnpm install
+pnpm services:up   # sobe o Postgres local (porta 5434) e espera ficar healthy
+pnpm start:dev     # http://localhost:3000
+```
+
+O Postgres local **não é o VR**: ele tem só as tabelas e colunas que a API consulta (`database/vr-schema.sql`), com produtos fictícios no banco `vr` (`database/seed.sql`) e o banco vazio `vr_test` para os testes. O role `relatorios` local é somente leitura, como no VR real.
+
+Para apontar o desenvolvimento para o VR de verdade, crie um `.env.development.local` (fora do git, tem precedência sobre o `.env.development`):
+
+```bash
+VR_DATABASE_URL=postgres://relatorios:<senha>@<host do VR>:<porta>/vr
+```
+
+Use sempre o role somente leitura `relatorios`, nunca o `postgres`.
+
+A documentação Swagger fica em `http://localhost:3000/` (desabilitada quando `NODE_ENV=production`). Para testar pelo Swagger, clique em **Authorize** e informe a chave do `.env.development`.
+
+## Variáveis de ambiente
+
+O arquivo carregado é `.env.<NODE_ENV>.local` e depois `.env.<NODE_ENV>` (padrão `development`); variáveis do ambiente têm precedência sobre os dois. Elas são validadas na inicialização (`src/config/env.validation.ts`) e a aplicação não sobe se alguma for inválida.
+
+| Variável               | Obrigatória | Padrão        | Descrição                                                                                      |
+| ---------------------- | ----------- | ------------- | ---------------------------------------------------------------------------------------------- |
+| `NODE_ENV`             | não         | `development` | `development`, `production` ou `test`                                                          |
+| `PORT`                 | não         | `3000`        | Porta HTTP                                                                                     |
+| `VR_DATABASE_URL`      | sim         | —             | Connection string do banco do VR (role somente leitura)                                        |
+| `VR_DATABASE_POOL_MAX` | não         | `2`           | Conexões simultâneas com o VR (1 a 10); o role `relatorios` do VR aceita no máximo 3           |
+| `VR_STATEMENT_TIMEOUT` | não         | `15000`       | Tempo máximo de cada query, em milissegundos                                                   |
+| `VR_STORE_ID`          | não         | `1`           | Loja (`loja.id`) cujos preços, custos e situação são consultados                               |
+| `API_KEYS`             | sim         | —             | Chaves dos apps, `nome:chave` separados por vírgula; chaves com 32+ caracteres `[A-Za-z0-9_-]` |
+| `CORS_ORIGIN`          | não         | —             | Origens permitidas, separadas por vírgula (vazio = off)                                        |
+| `LOG_LEVEL`            | não         | `info`        | `fatal`, `error`, `warn`, `info`, `debug`, `trace` ou `silent` (`.env.test` usa `silent`)      |
+| `THROTTLE_TTL`         | não         | `60000`       | Janela do rate limit global (ms)                                                               |
+| `THROTTLE_LIMIT`       | não         | `100`         | Requisições permitidas por janela                                                              |
+
+Para gerar uma chave: `openssl rand -base64 48 | tr '+/' '-_' | tr -d '='`.
+
+> ⚠️ `.env.development` e `.env.test` são versionados só para o ambiente local e apontam para o Postgres do Docker. **Nada da rede da loja vai para o git**: o endereço e a senha do VR e as chaves de produção ficam no ambiente do servidor (ou em `.env*.local`/`.env.production`, ignorados pelo git).
+
+## Endpoints
+
+| Método | Rota                    | Autenticação | Descrição                                                    |
+| ------ | ----------------------- | ------------ | ------------------------------------------------------------ |
+| `GET`  | `/health`               | —            | Health check (`SELECT 1` no VR)                              |
+| `GET`  | `/products`             | API key      | Busca produtos pela descrição (paginado)                     |
+| `GET`  | `/products/codes/:code` | API key      | Produto por código de barras ou código interno               |
+| `POST` | `/offers/validate`      | API key      | Confere os preços de uma oferta contra o VR (não grava nada) |
+
+### Autenticação
+
+Cada app cliente tem a sua chave em `API_KEYS` e a envia em `Authorization: Bearer <chave>`. Sem chave, ou com uma chave desconhecida, a resposta é `401`. O nome do app (`sb-instagram`, `cotacoes`, ...) aparece como `client` nos logs de cada requisição, e uma chave pode ser trocada ou revogada sem afetar os outros apps.
+
+### Produtos
+
+O produto traz os dados do cadastro, os códigos de barras e, em `store`, os dados da loja de `VR_STORE_ID`:
+
+```json
+{
+  "id": 233,
+  "description": "REFRIG COLA 1,5LT PET",
+  "shortDescription": "REFRIG COLA 1,5LT",
+  "unit": "UN",
+  "codes": [
+    { "code": "7890000000031", "unit": "UN", "quantity": 1 },
+    { "code": "17890000000038", "unit": "PC", "quantity": 6 }
+  ],
+  "store": {
+    "active": true,
+    "priceInCents": 998,
+    "nextDayPriceInCents": 998,
+    "costInCents": 697
+  }
+}
+```
+
+- **Valores em centavos** (inteiros): o VR guarda 4 casas decimais, arredondadas para centavos. Os valores do banco **não** são escalados; o `/10000` do app de cotações vem da exportação em xlsx.
+- `codes` vem da menor para a maior embalagem. `quantity` é quantas unidades cada leitura do código vende: o EAN de um fardo com 6 tem `quantity: 6`, e o preço continua sendo o da unidade.
+- `store` é `null` quando o produto não tem cadastro na loja. `nextDayPriceInCents` é igual ao preço atual quando não há preço agendado. `costInCents: 0` costuma ser produto sem custo cadastrado (comum em cortes de açougue).
+
+**`GET /products/codes/:code`** procura o código (1 a 14 dígitos) primeiro como código de barras (`produtoautomacao`, que também guarda os códigos de balança) e, se nenhum casar, como `produto.id`. A resposta diz como casou: `{ matchedBy: "barcode" | "id", matchedCode, product }`, e `matchedCode` traz a embalagem do código lido. Zeros à esquerda são ignorados, como no VR.
+
+**`GET /products`** busca pela descrição completa: cada palavra de `search` precisa aparecer, em qualquer ordem e sem diferenciar maiúsculas. A paginação é por cursor (keyset) em `produto.id`:
+
+| Query    | Padrão | Descrição                                          |
+| -------- | ------ | -------------------------------------------------- |
+| `search` | —      | Palavras da descrição (até 100 caracteres)         |
+| `limit`  | `20`   | Itens por página (1 a 100)                         |
+| `cursor` | —      | `nextCursor` da página anterior; omita na primeira |
+
+### Conferência de ofertas
+
+`POST /offers/validate` é a regra da skill `validar-oferta` como endpoint. O corpo é neutro, sem depender do formato de nenhum app:
+
+```json
+{
+  "items": [
+    {
+      "description": "Sabonete 85g",
+      "codes": ["7890000000048", "7890000000055"],
+      "priceInCents": 249
+    }
+  ]
+}
+```
+
+Cada código recebe um status, do mais grave ao menos grave:
+
+| Status                   | Quando                                                               |
+| ------------------------ | -------------------------------------------------------------------- |
+| `not_found`              | Nenhum produto com o código (nem como código de barras, nem como id) |
+| `not_in_store`           | O produto não tem cadastro na loja                                   |
+| `inactive`               | O produto está inativo na loja                                       |
+| `price_mismatch`         | O preço de venda atual é diferente do preço da oferta                |
+| `next_day_price_differs` | Preço certo hoje, mas o preço agendado para amanhã é outro           |
+| `below_cost`             | Preço certo, mas abaixo do custo com imposto                         |
+| `ok`                     | Tudo certo                                                           |
+
+O item fica com o pior status entre os seus códigos, e `summary` conta os itens por status. Para um código não encontrado com dígito verificador de GTIN inválido, `suggestions` lista os códigos de barras cadastrados a um dígito de distância (provável erro de digitação). A loja não usa a tabela `oferta` do VR: o preço de oferta é lançado direto no preço de venda, e por isso a conferência é contra `produtocomplemento.precovenda`.
+
+A conferência não compara descrições: o cliente recebe a descrição do VR em `match.product.description` para mostrar ao lado da sua.
+
+### Observabilidade
+
+- **Logs estruturados**: JSON via `nestjs-pino` (em development, pelo `pino-pretty`). O nível vem de `LOG_LEVEL`.
+- **Correlation id**: cada requisição recebe um `requestId`, que reaproveita o header `X-Request-Id` de quem chamou quando é válido (até 128 caracteres de `[A-Za-z0-9_.-]`) e volta no header `X-Request-Id` da resposta.
+- **Redact**: `authorization`, `cookie` e `set-cookie` aparecem como `[Redacted]`, então a chave do app nunca vai para os logs.
+- **Erros inesperados**: o `AllExceptionsFilter` loga o erro com stack e `requestId`, e o cliente recebe `500` sem detalhes internos.
+- **Health check**: `GET /health` faz `SELECT 1` no VR e responde `503` quando ele está fora do ar. A rota é pública, fica fora do rate limit e não gera log de requisição.
+
+### Proteções do banco do VR
+
+- Pool pequeno (`VR_DATABASE_POOL_MAX`, padrão 2), porque o banco é o mesmo dos PDVs.
+- Cada sessão abre com `default_transaction_read_only=on`: mesmo com um role que pudesse escrever, a API não consegue alterar o VR.
+- `search_path=public`: o banco do VR tem outros schemas com tabelas de mesmo nome (`atacarejo`, `van`).
+- `statement_timeout` por query (`VR_STATEMENT_TIMEOUT`), além do limite do próprio role.
+- Todo valor vindo do cliente vai como parâmetro (`$1`, `$2`, ...), nunca concatenado no SQL.
+
+## Scripts
+
+| Script                       | Descrição                                    |
+| ---------------------------- | -------------------------------------------- |
+| `pnpm start:dev`             | Modo desenvolvimento com watch               |
+| `pnpm build`                 | Compila para `dist/`                         |
+| `pnpm start:prod`            | Executa a versão compilada                   |
+| `pnpm test:e2e`              | Testes e2e (usa o banco `vr_test` do Docker) |
+| `pnpm test`                  | Testes unitários                             |
+| `pnpm typecheck`             | Checagem de tipos                            |
+| `pnpm eslint:check` / `:fix` | Lint                                         |
+| `pnpm prettier:check`/`:fix` | Formatação                                   |
+| `pnpm services:up` / `:down` | Sobe/derruba o Postgres local                |
+
+## Testes
+
+Os testes e2e sobem a aplicação completa com `setupApp` (mesma configuração do `main.ts`) contra o banco `vr_test` do Postgres local (`pnpm services:up`). A API se conecta como `relatorios`, somente leitura, como em produção; o orchestrator monta cada cenário por uma conexão de escrita própria (`TEST_FIXTURES_DATABASE_URL`) e limpa as tabelas entre os testes. **Os testes nunca rodam contra o VR.**
+
+Ao consultar uma tabela ou coluna nova do VR, acrescente-a em `database/vr-schema.sql` com o tipo do banco real e recrie os bancos com `pnpm services:down && pnpm services:up` (o `services:down` apaga os dados locais, que são só fictícios).
+
+O Jest roda com `--experimental-vm-modules` porque o NestJS 12 é distribuído como ESM.
+
+## Estrutura
+
+```
+database/              # esquema mínimo do VR, seed e init do Postgres local
+src/
+├── common/
+│   ├── database/      # Database (pool pg somente leitura) e helpers de SQL
+│   ├── decorators/    # @Public, decorators de documentação
+│   ├── dto/           # DTOs compartilhados (erro, paginação)
+│   ├── filters/       # AllExceptionsFilter (global)
+│   ├── logging/       # configuração do pino e correlation id (X-Request-Id)
+│   ├── pagination/    # cursor opaco (encode/decode) e tipos de página
+│   ├── transforms/    # transformações do class-transformer (trim)
+│   ├── types/
+│   └── validators/    # validações compartilhadas (@IsProductCode)
+├── config/            # validação das variáveis de ambiente e leitura de API_KEYS
+├── modules/
+│   ├── auth/          # ApiKeyGuard (global)
+│   ├── health/        # GET /health (terminus)
+│   ├── offer/         # conferência de ofertas
+│   └── product/       # consultas de produtos
+├── tests/             # orchestrator e testes e2e
+├── app.module.ts      # importa os módulos e registra pipe e guards globais
+├── app.setup.ts       # configuração compartilhada entre main.ts e testes
+└── main.ts
+```
+
+Cada módulo segue o mesmo formato (exemplo de `product`):
+
+```
+modules/product/
+├── dto/                  # contrato HTTP (validação + Swagger), exportado pelo index.ts
+├── product.controller.ts
+├── product.exception.ts  # exceções de domínio (estendem as exceções HTTP do Nest)
+├── product.mapper.ts     # linha do SQL -> tipo de domínio
+├── product.module.ts
+├── product.repository.ts # SQL do VR (somente leitura)
+├── product.service.ts    # regras e API pública do módulo
+└── product.types.ts      # tipos de domínio (Product, ProductMatch, ...)
+```
+
+Regras puras, sem banco, ficam em arquivos próprios com testes unitários ao lado (ex.: `offer/offer-validation.ts` e `offer-validation.spec.ts`).
+
+## Convenções
+
+- **Nomes de tipos**: sem notação húngara (`Product`, não `TProduct`/`IProduct`), imposto pela regra `@typescript-eslint/naming-convention`.
+- **Sufixos**: `*Dto` para DTOs e `*Exception` para exceções de domínio, em arquivos `*.exception.ts`.
+- **A classe é o contrato**: controllers, services e repositories não têm interface separada, e a semântica de cada método fica no JSDoc da classe.
+- **`find*` x `get*`**: os repositories usam `find*` e retornam `null`, ou listas e mapas possivelmente vazios; os services usam `get*`, que lança exceção de domínio (ex.: `ProductNotFoundException`).
+- **SQL**: só nos repositories, sempre parametrizado, com as colunas do VR renomeadas para `snake_case` em inglês no `SELECT` e convertidas pelo mapper. Nomes de tabelas e colunas do VR ficam só no SQL.
+- **API em inglês, documentação em português**: rotas, campos e mensagens de erro em inglês; README e comentários em português.
+- **Lint estrito**: `no-explicit-any`, `no-floating-promises` e `no-unsafe-*` estão ativas.
+
+### Fronteiras entre módulos
+
+A API pública de um módulo é o seu **service**. Os repositories são privados: os módulos exportam só o service (`exports: [ProductService]`), e quem precisa dos dados de outro módulo passa por ele.
+
+| Módulo        | Importa         | Usa                                                     |
+| ------------- | --------------- | ------------------------------------------------------- |
+| `OfferModule` | `ProductModule` | `ProductService.findManyByCodes` e `ProductResponseDto` |
+
+As fronteiras são impostas pelo `eslint-plugin-boundaries` (`boundaries/dependencies`):
+
+- dentro do próprio módulo, qualquer import é permitido;
+- de outro módulo, só `*.module.ts`, `*.service.ts`, `*.types.ts`, `*.events.ts` e o `dto/index.ts` (para compor contratos HTTP, como a conferência que devolve o `ProductResponseDto`);
+- `common` e `config` não importam de `modules`;
+- os testes e2e e os arquivos da raiz (`main.ts`, `app.*`) compõem a aplicação e ficam livres.
