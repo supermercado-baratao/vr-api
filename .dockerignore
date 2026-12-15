@@ -1,0 +1,12 @@
+.git
+.github
+.husky
+.vscode
+.claude
+node_modules
+dist
+coverage
+.env*
+*.tsbuildinfo
+Dockerfile
+compose.yaml

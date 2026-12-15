@@ -4,6 +4,7 @@
   "private": true,
   "description": "API REST somente leitura para consultar o banco do ERP VR Software",
   "author": "João Vitor",
+  "packageManager": "pnpm@11.24.0",
   "scripts": {
     "build": "nest build",
     "start": "nest start",
