@@ -184,9 +184,42 @@ Ao consultar uma tabela ou coluna nova do VR, acrescente-a em `database/vr-schem
 
 O Jest roda com `--experimental-vm-modules` porque o NestJS 12 é distribuído como ESM.
 
+## Deploy
+
+A imagem é publicada no GitHub Container Registry, para `linux/amd64` e `linux/arm64`:
+
+```bash
+docker pull ghcr.io/supermercado-baratao/vr-api:latest
+```
+
+Ela roda com `NODE_ENV=production` (Swagger desligado) e escuta na porta `3000`. A configuração vem só de variáveis de ambiente: no mínimo `VR_DATABASE_URL` e `API_KEYS` (veja [Variáveis de ambiente](#variáveis-de-ambiente)). O container tem um `HEALTHCHECK` que consulta o `/health`, então o `docker ps` mostra `unhealthy` quando o VR não responde.
+
+```bash
+docker run -d --name vr-api -p 3000:3000 --env-file vr-api.env ghcr.io/supermercado-baratao/vr-api:latest
+```
+
+O servidor precisa alcançar o Postgres do VR, e o `pg_hba.conf` do VR precisa aceitar o role `relatorios` vindo do IP do servidor. Gere uma chave por app, com pelo menos 32 caracteres:
+
+```bash
+openssl rand -base64 48 | tr '+/' '-_' | tr -d '='
+```
+
+### Nova versão
+
+1. Atualize o `version` do `package.json` (por exemplo `0.2.0`) num PR e faça o merge.
+2. Crie e envie a tag com o mesmo número:
+
+   ```bash
+   git tag v0.2.0
+   git push origin v0.2.0
+   ```
+
+O workflow `release.yml` confere se a tag bate com o `package.json`, constrói a imagem nas duas arquiteturas, sobe com o Postgres local e testa o `/health` e uma busca de produto, publica as tags `0.2.0` e `0.2` no GHCR e cria a release no GitHub. Nos PRs que mexem no `Dockerfile`, ele só constrói e testa, sem publicar. O `ci.yml` roda commitlint, tipos, lint, prettier, testes unitários, build e e2e em todo PR.
+
 ## Estrutura
 
 ```
+.github/workflows/     # ci.yml (PRs) e release.yml (imagem no GHCR por tag)
 database/              # esquema mínimo do VR, seed e init do Postgres local
 src/
 ├── common/
