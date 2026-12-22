@@ -27,3 +27,23 @@ INSERT INTO produtocomplemento
   (1004, 1, 2.4900, 2.49, 2.7000, 1),
   (1005, 1, 2.4900, 2.49, 1.6000, 1),
   (1006, 1, 5.9900, 5.99, 3.2000, 0);
+
+-- Reajustes de hoje para a auditoria de preços (GET /price-audit), inspirados
+-- num erro real: o café recebeu 0,03 no lugar de 8,98
+INSERT INTO usuario (id, login, nome) VALUES (2, 'ANA', 'ANA SOUZA'), (3, 'CARLOS', 'CARLOS LIMA');
+
+INSERT INTO produto (id, descricaocompleta, descricaoreduzida, id_tipoembalagem) VALUES
+  (845, 'CAFE LOSANGO 250G ALMOFADA TORRADO MOIDO', 'CAFE LOSANGO 250G', 0);
+INSERT INTO produtoautomacao (id_produto, codigobarras, qtdembalagem, id_tipoembalagem) VALUES
+  (845, 7890000000079, 1, 0);
+INSERT INTO produtocomplemento
+  (id_produto, id_loja, precovenda, precodiaseguinte, custocomimposto, id_situacaocadastro) VALUES
+  (845, 1, 8.9800, 8.98, 8.0000, 1);
+
+INSERT INTO logpreco
+  (id_loja, id_produto, id_usuario, datahora, datamovimento, precovendaanterior, precovenda, custocomimposto, imediato, observacao) VALUES
+  (1, 845, 2, current_date + time '09:42:08', current_date, 9.75, 8.98, 8.0000, true, 'ADMINISTRACAO PRECO'),
+  (1, 845, 3, current_date + time '10:38:05', current_date, 9.75, 0.03, 8.0000, true, 'ADMINISTRACAO PRECO'),
+  (1, 845, 3, current_date + time '10:53:14', current_date, 8.98, 8.98, 8.0000, false, 'ADMINISTRACAO PRECO'),
+  (1, 1002, 2, current_date + time '11:10:00', current_date, 7.98, 6.98, 5.1000, false, 'ADMINISTRACAO PRECO'),
+  (1, 1004, 2, current_date + time '15:22:16', current_date, 2.29, 2.49, 2.7000, true, 'ADMINISTRACAO PRECO');

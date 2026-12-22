@@ -72,6 +72,7 @@ Para gerar uma chave: `openssl rand -base64 48 | tr '+/' '-_' | tr -d '='`.
 | `GET`  | `/products`             | API key      | Busca produtos pela descrição (paginado)                     |
 | `GET`  | `/products/codes/:code` | API key      | Produto por código de barras ou código interno               |
 | `POST` | `/offers/validate`      | API key      | Confere os preços de uma oferta contra o VR (não grava nada) |
+| `GET`  | `/price-audit`          | API key      | Aponta reajustes de preço suspeitos do dia                   |
 
 ### Autenticação
 
@@ -145,6 +146,24 @@ Cada código recebe um status, do mais grave ao menos grave:
 O item fica com o pior status entre os seus códigos, e `summary` conta os itens por status. Para um código não encontrado com dígito verificador de GTIN inválido, `suggestions` lista os códigos de barras cadastrados a um dígito de distância (provável erro de digitação). A loja não usa a tabela `oferta` do VR: o preço de oferta é lançado direto no preço de venda, e por isso a conferência é contra `produtocomplemento.precovenda`.
 
 A conferência não compara descrições: o cliente recebe a descrição do VR em `match.product.description` para mostrar ao lado da sua.
+
+### Auditoria de reajustes
+
+`GET /price-audit?date=AAAA-MM-DD` lista as alterações de preço do dia, registradas pelo VR em `logpreco`, e aponta as que parecem erro de digitação, como 0,03 no lugar de 8,98. Sem `date`, audita o dia de hoje no relógio do VR. O dia é a data de movimento (`datamovimento`) do VR. Cada alteração traz:
+
+- o usuário, a hora, a origem (`ADMINISTRACAO PRECO`, `CADASTRO PRODUTO`, ...) e se vale na hora (`immediate: true`) ou é o preço do dia seguinte;
+- o preço anterior e o novo, a variação e a margem sobre o custo;
+- `current`, com os preços de agora: quando ele difere do preço registrado, o reajuste já foi corrigido.
+
+Em `scheduled` vêm os produtos ativos cujo preço agendado para o dia seguinte (`precodiaseguinte`) difere do atual, conferidos com as mesmas regras. Essa lista não depende de `date`.
+
+| Status     | Motivos (`reasons`)                                                                               |
+| ---------- | ------------------------------------------------------------------------------------------------- |
+| `critical` | `near_zero_price` (abaixo de R$ 0,10), `sharp_drop` (−70% ou mais), `sharp_raise` (+200% ou mais) |
+| `warning`  | `drop` (−30% ou mais), `raise` (+100% ou mais), `below_cost` (abaixo do custo com imposto)        |
+| `ok`       | —                                                                                                 |
+
+O custo nunca deixa um reajuste crítico. No VR ele muitas vezes está errado, como o custo da caixa num produto vendido por unidade. Os limites, em `PRICE_AUDIT_THRESHOLDS`, foram calibrados com 180 dias de reajustes da loja: ±30% marcaria cerca de 5 reajustes por dia, a maioria legítimos, como fim de oferta, enquanto os erros reais passaram de −70%. Produtos recém-cadastrados, sem preço anterior, são conferidos só pelo preço novo e pelo custo.
 
 ### Observabilidade
 

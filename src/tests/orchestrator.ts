@@ -22,6 +22,22 @@ export type ProductFixture = {
   } | null
 }
 
+/** Alteração de preço registrada pelo VR (`logpreco`); valores com 2 casas */
+export type PriceLogFixture = {
+  productId: number
+  userId?: number
+  storeId?: number
+  /** `YYYY-MM-DD HH:mm:ss`, no horário da loja */
+  changedAt: string
+  /** Padrão: a data de `changedAt` */
+  movementDate?: string
+  previousPrice: string
+  price: string
+  cost?: string
+  immediate?: boolean
+  origin?: string
+}
+
 /** Chaves do `.env.test` */
 export const API_KEYS = {
   sbInstagram: 'test-key-sb-instagram-0123456789abcdef',
@@ -68,7 +84,52 @@ const closeApp = async (app: NestFastifyApplication | null) => {
 
 const clearDatabase = async () => {
   await fixtures!.query(
-    'TRUNCATE produtocomplemento, produtoautomacao, produto RESTART IDENTITY'
+    'TRUNCATE logpreco, usuario, produtocomplemento, produtoautomacao, produto RESTART IDENTITY'
+  )
+}
+
+const createUser = async (id: number, login: string, name: string) => {
+  await fixtures!.query(
+    'INSERT INTO usuario (id, login, nome) VALUES ($1, $2, $3)',
+    [id, login, name]
+  )
+}
+
+/** Cria o usuário `userId` (padrão 1) se ainda não existir */
+const createPriceLog = async ({
+  productId,
+  userId = 1,
+  storeId = 1,
+  changedAt,
+  movementDate = changedAt.slice(0, 10),
+  previousPrice,
+  price,
+  cost = '0',
+  immediate = true,
+  origin = 'ADMINISTRACAO PRECO'
+}: PriceLogFixture) => {
+  await fixtures!.query(
+    `INSERT INTO usuario (id, login, nome) VALUES ($1, $2, $3)
+     ON CONFLICT (id) DO NOTHING`,
+    [userId, `USER${userId}`, `USUARIO ${userId}`]
+  )
+  await fixtures!.query(
+    `INSERT INTO logpreco
+       (id_loja, id_produto, id_usuario, datahora, datamovimento,
+        precovendaanterior, precovenda, custocomimposto, imediato, observacao)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+    [
+      storeId,
+      productId,
+      userId,
+      changedAt,
+      movementDate,
+      previousPrice,
+      price,
+      cost,
+      immediate,
+      origin
+    ]
   )
 }
 
@@ -118,6 +179,8 @@ const orchestrator = {
   closeApp,
   clearDatabase,
   createProduct,
+  createUser,
+  createPriceLog,
   get
 }
 
