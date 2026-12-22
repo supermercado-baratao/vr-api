@@ -1,6 +1,6 @@
 {
   "name": "vr-api",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "API REST somente leitura para consultar o banco do ERP VR Software",
   "author": "João Vitor",
