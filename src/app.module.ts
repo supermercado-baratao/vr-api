@@ -10,6 +10,7 @@ import { createLoggerParams } from '@/common/logging/logger.config'
 import { AppConfigService, validateEnv } from '@/config/env.validation'
 import { ApiKeyGuard } from '@/modules/auth/api-key.guard'
 import { HealthModule } from '@/modules/health/health.module'
+import { IncomingInvoiceModule } from '@/modules/incoming-invoice/incoming-invoice.module'
 import { OfferModule } from '@/modules/offer/offer.module'
 import { PriceAuditModule } from '@/modules/price-audit/price-audit.module'
 import { ProductModule } from '@/modules/product/product.module'
@@ -42,7 +43,8 @@ const environment = process.env.NODE_ENV ?? 'development'
     HealthModule,
     ProductModule,
     OfferModule,
-    PriceAuditModule
+    PriceAuditModule,
+    IncomingInvoiceModule
   ],
   providers: [
     {

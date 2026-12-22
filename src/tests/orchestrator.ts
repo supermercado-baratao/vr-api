@@ -4,6 +4,10 @@ import { Pool } from 'pg'
 
 import { AppModule } from '@/app.module'
 import { createFastifyAdapter, setupApp } from '@/app.setup'
+import {
+  buildNfeXml,
+  type NfeXmlFixture
+} from '@/modules/incoming-invoice/nfe-xml.fixture'
 
 /** Produto a criar no banco de testes; `store: null` cria sem cadastro na loja */
 export type ProductFixture = {
@@ -36,6 +40,19 @@ export type PriceLogFixture = {
   cost?: string
   immediate?: boolean
   origin?: string
+}
+
+/** Nota baixada pelo VR Gerenciador XML (`notaentradanfe`) */
+export type IncomingInvoiceFixture = NfeXmlFixture & {
+  accessKey: string
+  storeId?: number
+  /** `situacaomanifestacaonfe.id`: padrão 2, ciência (o que o VR faz sozinho) */
+  manifestationId?: number | null
+  /** Padrão: o dia de `issuedAt` */
+  entryDate?: string
+  receivedAt?: string
+  /** Cria o fornecedor do emitente se ainda não existir */
+  supplierId?: number
 }
 
 /** Chaves do `.env.test` */
@@ -84,7 +101,9 @@ const closeApp = async (app: NestFastifyApplication | null) => {
 
 const clearDatabase = async () => {
   await fixtures!.query(
-    'TRUNCATE logpreco, usuario, produtocomplemento, produtoautomacao, produto RESTART IDENTITY'
+    `TRUNCATE logpreco, usuario, produtocomplemento, produtoautomacao, produto,
+       notaentradanfeevento, notaentradanfe, notaentrada, produtofornecedorcodigoexterno,
+       produtofornecedor, fornecedor RESTART IDENTITY`
   )
 }
 
@@ -170,6 +189,113 @@ const createProduct = async ({
   }
 }
 
+/** Grava a nota com o XML de `buildNfeXml`; devolve o `notaentradanfe.id` */
+const createIncomingInvoice = async ({
+  storeId = 1,
+  manifestationId = 2,
+  entryDate,
+  receivedAt,
+  supplierId = 1,
+  ...xmlFixture
+}: IncomingInvoiceFixture): Promise<number> => {
+  const xml = buildNfeXml(xmlFixture)
+  const issuedAt = xmlFixture.issuedAt ?? '2026-12-01T09:35:37-03:00'
+  const total = /<vNF>([^<]+)<\/vNF>/.exec(xml)![1]
+  await fixtures!.query(
+    `INSERT INTO fornecedor (id, razaosocial, nomefantasia, cnpj)
+     VALUES ($1, 'DISTRIBUIDORA EXEMPLO LTDA', 'EXEMPLO', $2)
+     ON CONFLICT (id) DO NOTHING`,
+    [supplierId, xmlFixture.issuerCnpj ?? '11222333000181']
+  )
+  const { rows } = await fixtures!.query<{ id: number }>(
+    `INSERT INTO notaentradanfe
+       (id_loja, id_fornecedor, numeronota, dataentrada, xml, importado, chavenfe,
+        datahorarecebimento, id_situacaomanifestacaonfe, serie, valortotal)
+     VALUES ($1, $2, $3, $4, $5, false, $6, coalesce($7::timestamp, '1900-01-01'), $8, '', $9)
+     RETURNING id`,
+    [
+      storeId,
+      supplierId,
+      xmlFixture.number ?? 1234,
+      entryDate ?? issuedAt.slice(0, 10),
+      xml,
+      xmlFixture.accessKey,
+      receivedAt ?? null,
+      manifestationId,
+      total
+    ]
+  )
+  return rows[0].id
+}
+
+/** Lança a nota no VR (`notaentrada`) */
+const createInvoiceEntry = async (
+  accessKey: string,
+  {
+    storeId = 1,
+    finalized = true,
+    entryDate = '2026-12-02',
+    total = '1245.00'
+  }: {
+    storeId?: number
+    finalized?: boolean
+    entryDate?: string
+    total?: string
+  } = {}
+) => {
+  await fixtures!.query(
+    `INSERT INTO fornecedor (id, razaosocial, nomefantasia, cnpj)
+     VALUES (1, 'DISTRIBUIDORA EXEMPLO LTDA', 'EXEMPLO', 11222333000181)
+     ON CONFLICT (id) DO NOTHING`
+  )
+  await fixtures!.query(
+    `INSERT INTO notaentrada (id_loja, numeronota, id_fornecedor, dataentrada, id_situacaonotaentrada, chavenfe, valortotal)
+     VALUES ($1, 1, 1, $2, $3, $4, $5)`,
+    [storeId, entryDate, finalized ? 1 : 0, accessKey, total]
+  )
+}
+
+const createInvoiceEvent = async (
+  invoiceId: number,
+  code: number,
+  occurredAt: string,
+  protocol: string | null = null
+) => {
+  await fixtures!.query(
+    `INSERT INTO notaentradanfeevento (id_notaentradanfe, id_tipoevento, numeroprotocolo, datahoraevento)
+     VALUES ($1, $2, $3, $4)`,
+    [invoiceId, code, protocol, occurredAt]
+  )
+}
+
+/** Liga o código do produto no fornecedor (`cProd`) ao produto do VR */
+const createSupplierProduct = async ({
+  productId,
+  supplierId = 1,
+  code,
+  packageQuantity = 1,
+  extraCode
+}: {
+  productId: number
+  supplierId?: number
+  code: string
+  packageQuantity?: number
+  extraCode?: { code: string; packageQuantity: number }
+}) => {
+  const { rows } = await fixtures!.query<{ id: number }>(
+    `INSERT INTO produtofornecedor (id_produto, id_fornecedor, codigoexterno, qtdembalagem)
+     VALUES ($1, $2, $3, $4) RETURNING id`,
+    [productId, supplierId, code, packageQuantity]
+  )
+  if (extraCode) {
+    await fixtures!.query(
+      `INSERT INTO produtofornecedorcodigoexterno (id_produtofornecedor, codigoexterno, qtdembalagem)
+       VALUES ($1, $2, $3)`,
+      [rows[0].id, extraCode.code, extraCode.packageQuantity]
+    )
+  }
+}
+
 /** Instância de um provider da aplicação (ex.: para `jest.spyOn`) */
 const get = <T>(token: new (...args: never[]) => T): T =>
   moduleFixture!.get<T>(token)
@@ -181,6 +307,10 @@ const orchestrator = {
   createProduct,
   createUser,
   createPriceLog,
+  createIncomingInvoice,
+  createInvoiceEntry,
+  createInvoiceEvent,
+  createSupplierProduct,
   get
 }
 
