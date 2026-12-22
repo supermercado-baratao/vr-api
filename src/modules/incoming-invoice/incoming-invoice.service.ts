@@ -4,9 +4,11 @@ import { IncomingInvoiceNotFoundException } from '@/modules/incoming-invoice/inc
 import {
   IncomingInvoiceRepository,
   InvoiceEventRow,
-  InvoiceSummaryRow
+  InvoiceSummaryRow,
+  ItemProductRow
 } from '@/modules/incoming-invoice/incoming-invoice.repository'
 import {
+  EntryIssues,
   INCOMING_INVOICE_RULES,
   IncomingInvoiceDetail,
   IncomingInvoiceSummary,
@@ -15,15 +17,24 @@ import {
   InvoiceDirection,
   InvoiceEvent,
   InvoicePurpose,
+  ItemMatchType,
   MANIFESTATION_BY_ERP_ID,
   PENDING_MANIFESTATIONS,
-  PendingInvoices
+  PendingInvoices,
+  UnconfirmedInvoices
 } from '@/modules/incoming-invoice/incoming-invoice.types'
 import {
+  addDays,
+  checkItem,
   daysSince,
+  entryIssues,
+  isOverdue,
   isPending,
   isUrgent,
+  manifestationDeadline,
+  sortByDeadline,
   sortByIssue,
+  summarize,
   toManifestation
 } from '@/modules/incoming-invoice/incoming-invoice-rules'
 import { parseNfeXml } from '@/modules/incoming-invoice/nfe-parser'
@@ -32,11 +43,26 @@ const PENDING_ERP_IDS = PENDING_MANIFESTATIONS.map((status) =>
   MANIFESTATION_BY_ERP_ID.indexOf(status)
 )
 
+/**
+ * `urgent` só vale para a nota pendente: a lançada ou manifestada já foi
+ * vista, por mais antiga que seja
+ */
 const toSummary = (
   row: InvoiceSummaryRow,
   today: string
 ): IncomingInvoiceSummary => {
   const ageInDays = daysSince(row.issued_at, today)
+  const manifestation = toManifestation(row.manifestation_id)
+  const entry =
+    row.entry_id === null
+      ? null
+      : {
+          id: row.entry_id,
+          entryDate: row.entry_date!,
+          finalized: row.entry_finalized ?? false,
+          totalInCents: Number(row.entry_total_in_cents)
+        }
+  const deadline = manifestationDeadline(row.authorized_at, row.issued_at)
   return {
     accessKey: row.access_key,
     number: row.number,
@@ -44,7 +70,7 @@ const toSummary = (
     issuedAt: row.issued_at,
     receivedAt: row.received_at,
     ageInDays,
-    urgent: isUrgent(ageInDays),
+    urgent: isPending(manifestation, entry !== null) && isUrgent(ageInDays),
     operation: row.operation.trim(),
     direction:
       INVOICE_DIRECTION_BY_CODE[row.direction] ?? InvoiceDirection.Exit,
@@ -57,7 +83,13 @@ const toSummary = (
       tradeName: row.supplier_trade_name
     },
     totalInCents: Number(row.total_in_cents),
-    manifestation: toManifestation(row.manifestation_id)
+    manifestation,
+    authorizedAt: row.authorized_at,
+    manifestationDeadline: deadline,
+    daysToDeadline: -daysSince(deadline, today),
+    firstDueDate: row.first_due_date,
+    overdue: isOverdue(row.first_due_date, today),
+    entry
   }
 }
 
@@ -66,6 +98,17 @@ const toEvent = (row: InvoiceEventRow): InvoiceEvent => ({
   description: row.description ?? String(row.code),
   protocol: row.protocol,
   occurredAt: row.occurred_at
+})
+
+const toProductMatch = (row: ItemProductRow) => ({
+  productId: row.product_id,
+  description: row.description,
+  matchedBy:
+    row.matched_by === 'supplier_code'
+      ? ItemMatchType.SupplierCode
+      : ItemMatchType.Barcode,
+  packageQuantity: row.package_quantity,
+  costInCents: row.cost_in_cents
 })
 
 /**
@@ -93,20 +136,58 @@ export class IncomingInvoiceService {
       since,
       today,
       urgentAfterDays: INCOMING_INVOICE_RULES.URGENT_AFTER_DAYS,
-      summary: {
-        total: invoices.length,
-        urgent: invoices.filter((invoice) => invoice.urgent).length,
-        totalInCents: invoices.reduce(
-          (sum, invoice) => sum + invoice.totalInCents,
-          0
-        )
-      },
+      summary: summarize(invoices),
       invoices
     }
   }
 
   /**
-   * Qualquer nota recebida pelo VR, pendente ou não, com o XML lido. Lança
+   * Notas lançadas no VR ainda sem manifesto conclusivo e dentro do prazo
+   * dele, do prazo mais próximo para o mais distante. Depois do prazo a
+   * operação pode ser presumida confirmada, então só essas ainda pedem a
+   * confirmação
+   */
+  async getUnconfirmed(): Promise<UnconfirmedInvoices> {
+    const today = await this.repository.findToday()
+    const deadlineDays = INCOMING_INVOICE_RULES.MANIFESTATION_DEADLINE_DAYS
+    const rows = await this.repository.findEnteredWithManifestation(
+      addDays(today, -deadlineDays),
+      PENDING_ERP_IDS
+    )
+    const invoices = sortByDeadline(
+      rows
+        .map((row) => toSummary(row, today))
+        .filter((invoice) => invoice.daysToDeadline >= 0)
+    )
+    return { today, deadlineDays, summary: summarize(invoices), invoices }
+  }
+
+  /**
+   * Notas emitidas a partir de `since` cujo lançamento no VR não foi
+   * finalizado ou tem outro valor, da mais antiga para a mais recente
+   */
+  async getEntryIssues(
+    since: string = INCOMING_INVOICE_RULES.DEFAULT_SINCE
+  ): Promise<EntryIssues> {
+    const [today, rows] = await Promise.all([
+      this.repository.findToday(),
+      this.repository.findEntryIssues(since)
+    ])
+    const invoices = sortByIssue(
+      rows.map((row) => {
+        const summary = toSummary(row, today)
+        return {
+          ...summary,
+          issues: entryIssues(summary.entry!, summary.totalInCents)
+        }
+      })
+    )
+    return { since, today, invoices }
+  }
+
+  /**
+   * Qualquer nota recebida pelo VR, pendente ou não, com o XML lido e cada
+   * item conferido com o cadastro do VR. Lança
    * `IncomingInvoiceNotFoundException` se o VR não tem a chave
    */
   async getByAccessKey(accessKey: string): Promise<IncomingInvoiceDetail> {
@@ -116,32 +197,41 @@ export class IncomingInvoiceService {
     ])
     if (!row) throw new IncomingInvoiceNotFoundException()
 
-    const events = await this.repository.findEvents(row.id)
+    const document = parseNfeXml(row.xml)
+    const [events, productRows] = await Promise.all([
+      this.repository.findEvents(row.id),
+      this.repository.findItemProducts(
+        row.supplier_id,
+        document.items.map((item) => ({
+          item: item.number,
+          code: item.code,
+          eans: [item.ean, item.taxableEan].filter(
+            (ean): ean is string => ean !== null
+          )
+        }))
+      )
+    ])
+    const products = new Map(
+      productRows.map((product) => [product.item, product])
+    )
     const summary = toSummary(row, today)
-    const entry =
-      row.entry_id === null
-        ? null
-        : {
-            id: row.entry_id,
-            entryDate: row.entry_date!,
-            finalized: row.entry_finalized ?? false
-          }
-    const pending = isPending(summary.manifestation, entry !== null)
+
     return {
       ...summary,
-      // Só a nota pendente fica urgente: a lançada ou manifestada já foi vista
-      urgent: pending && summary.urgent,
-      entry,
-      pending,
+      pending: isPending(summary.manifestation, summary.entry !== null),
       events: events.map(toEvent),
-      document: parseNfeXml(row.xml)
+      document,
+      itemChecks: document.items.map((item) => {
+        const product = products.get(item.number)
+        return checkItem(item, product ? toProductMatch(product) : null)
+      })
     }
   }
 
   /** O XML como o VR guardou. Lança `IncomingInvoiceNotFoundException` */
   async getXml(accessKey: string): Promise<string> {
-    const row = await this.repository.findByAccessKey(accessKey)
-    if (!row) throw new IncomingInvoiceNotFoundException()
-    return row.xml
+    const xml = await this.repository.findXml(accessKey)
+    if (xml === null) throw new IncomingInvoiceNotFoundException()
+    return xml
   }
 }

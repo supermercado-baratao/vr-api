@@ -2,6 +2,9 @@ import { ApiProperty } from '@nestjs/swagger'
 
 import {
   Address,
+  EntryIssue,
+  EntryIssues,
+  INCOMING_INVOICE_RULES,
   IncomingInvoiceDetail,
   IncomingInvoiceSummary,
   InvoiceAuthorization,
@@ -12,6 +15,7 @@ import {
   InvoiceEvent,
   InvoiceInstallment,
   InvoiceItem,
+  InvoiceListSummary,
   InvoiceParty,
   InvoicePayment,
   InvoicePurpose,
@@ -19,8 +23,13 @@ import {
   InvoiceTotals,
   InvoiceTransport,
   InvoiceVolume,
+  InvoiceWithEntryIssues,
+  ItemCheck,
+  ItemCheckStatus,
+  ItemMatchType,
   ManifestationStatus,
-  PendingInvoices
+  PendingInvoices,
+  UnconfirmedInvoices
 } from '@/modules/incoming-invoice/incoming-invoice.types'
 
 const MANIFESTATION_DESCRIPTION = [
@@ -48,6 +57,15 @@ export class InvoiceSupplierResponseDto implements InvoiceSupplier {
 
   @ApiProperty({ ...NULLABLE_STRING, example: 'VALE BAHIA' })
   public tradeName: string | null
+}
+
+class InvoiceEntryResponseDto implements InvoiceEntry {
+  @ApiProperty({ description: 'Entry id in the ERP (`notaentrada`)' })
+  public id: number
+  @ApiProperty({ example: '2026-12-02' }) public entryDate: string
+  @ApiProperty() public finalized: boolean
+  @ApiProperty({ ...CENTS, description: 'Total entered in the ERP' })
+  public totalInCents: number
 }
 
 export class IncomingInvoiceSummaryResponseDto implements IncomingInvoiceSummary {
@@ -118,14 +136,54 @@ export class IncomingInvoiceSummaryResponseDto implements IncomingInvoiceSummary
     description: MANIFESTATION_DESCRIPTION
   })
   public manifestation: ManifestationStatus
+
+  @ApiProperty({
+    ...NULLABLE_STRING,
+    description: 'SEFAZ authorization (`dhRecbto`)',
+    example: '2026-12-01T09:40:02-03:00'
+  })
+  public authorizedAt: string | null
+
+  @ApiProperty({
+    description: `Last day for a conclusive manifestation: ${INCOMING_INVOICE_RULES.MANIFESTATION_DEADLINE_DAYS} days after the authorization (Ajuste SINIEF 14/2026)`,
+    example: '2027-03-01'
+  })
+  public manifestationDeadline: string
+
+  @ApiProperty({
+    description: 'Days until the manifestation deadline; negative once past',
+    example: 69
+  })
+  public daysToDeadline: number
+
+  @ApiProperty({
+    ...NULLABLE_STRING,
+    description: 'Earliest installment due date',
+    example: '2027-01-05'
+  })
+  public firstDueDate: string | null
+
+  @ApiProperty({ description: 'Some installment is already overdue' })
+  public overdue: boolean
+
+  @ApiProperty({
+    type: InvoiceEntryResponseDto,
+    nullable: true,
+    description:
+      'The entry of the invoice in the ERP; `null` when not entered yet'
+  })
+  public entry: InvoiceEntryResponseDto | null
 }
 
-class PendingInvoicesSummaryResponseDto {
+class InvoiceListSummaryResponseDto implements InvoiceListSummary {
   @ApiProperty({ example: 112 })
   public total: number
 
   @ApiProperty({ example: 2 })
   public urgent: number
+
+  @ApiProperty({ description: 'With an overdue installment', example: 3 })
+  public overdue: number
 
   @ApiProperty({ ...CENTS, example: 107512345 })
   public totalInCents: number
@@ -141,8 +199,8 @@ export class PendingInvoicesResponseDto implements PendingInvoices {
   @ApiProperty({ example: 30 })
   public urgentAfterDays: number
 
-  @ApiProperty({ type: PendingInvoicesSummaryResponseDto })
-  public summary: PendingInvoicesSummaryResponseDto
+  @ApiProperty({ type: InvoiceListSummaryResponseDto })
+  public summary: InvoiceListSummaryResponseDto
 
   @ApiProperty({
     type: IncomingInvoiceSummaryResponseDto,
@@ -157,6 +215,62 @@ export class PendingInvoicesResponseDto implements PendingInvoices {
     this.urgentAfterDays = pending.urgentAfterDays
     this.summary = pending.summary
     this.invoices = pending.invoices
+  }
+}
+
+export class UnconfirmedInvoicesResponseDto implements UnconfirmedInvoices {
+  @ApiProperty({ example: '2026-12-22' })
+  public today: string
+
+  @ApiProperty({ example: 90 })
+  public deadlineDays: number
+
+  @ApiProperty({ type: InvoiceListSummaryResponseDto })
+  public summary: InvoiceListSummaryResponseDto
+
+  @ApiProperty({
+    type: IncomingInvoiceSummaryResponseDto,
+    isArray: true,
+    description: 'From the closest manifestation deadline to the farthest'
+  })
+  public invoices: IncomingInvoiceSummaryResponseDto[]
+
+  constructor(unconfirmed: UnconfirmedInvoices) {
+    this.today = unconfirmed.today
+    this.deadlineDays = unconfirmed.deadlineDays
+    this.summary = unconfirmed.summary
+    this.invoices = unconfirmed.invoices
+  }
+}
+
+export class InvoiceWithEntryIssuesResponseDto
+  extends IncomingInvoiceSummaryResponseDto
+  implements InvoiceWithEntryIssues
+{
+  @ApiProperty({
+    enum: EntryIssue,
+    enumName: 'EntryIssue',
+    isArray: true,
+    description:
+      '`not_finalized`: the entry was opened and not finalized; `total_mismatch`: the entered total differs from the XML'
+  })
+  public issues: EntryIssue[]
+}
+
+export class EntryIssuesResponseDto implements EntryIssues {
+  @ApiProperty({ example: '2026-01-01' })
+  public since: string
+
+  @ApiProperty({ example: '2026-12-22' })
+  public today: string
+
+  @ApiProperty({ type: InvoiceWithEntryIssuesResponseDto, isArray: true })
+  public invoices: InvoiceWithEntryIssuesResponseDto[]
+
+  constructor(issues: EntryIssues) {
+    this.since = issues.since
+    this.today = issues.today
+    this.invoices = issues.invoices
   }
 }
 
@@ -198,6 +312,13 @@ class InvoiceItemResponseDto implements InvoiceItem {
     description: 'GTIN; `null` for `SEM GTIN`'
   })
   public ean: string | null
+
+  @ApiProperty({
+    ...NULLABLE_STRING,
+    description: '`cEANTrib`, often the box GTIN'
+  })
+  public taxableEan: string | null
+
   @ApiProperty() public description: string
   @ApiProperty(NULLABLE_STRING) public ncm: string | null
   @ApiProperty(NULLABLE_STRING) public cest: string | null
@@ -367,13 +488,6 @@ class InvoiceDocumentResponseDto implements InvoiceDocument {
   public additionalInfo: InvoiceAdditionalInfoResponseDto
 }
 
-class InvoiceEntryResponseDto implements InvoiceEntry {
-  @ApiProperty({ description: 'Entry id in the ERP (`notaentrada`)' })
-  public id: number
-  @ApiProperty({ example: '2026-12-02' }) public entryDate: string
-  @ApiProperty() public finalized: boolean
-}
-
 class InvoiceEventResponseDto implements InvoiceEvent {
   @ApiProperty({ description: 'SEFAZ event code', example: 210210 })
   public code: number
@@ -383,18 +497,50 @@ class InvoiceEventResponseDto implements InvoiceEvent {
   public occurredAt: string | null
 }
 
+class ItemProductResponseDto {
+  @ApiProperty({ description: 'Product id in the ERP' }) public id: number
+  @ApiProperty() public description: string
+  @ApiProperty({
+    enum: ItemMatchType,
+    enumName: 'ItemMatchType',
+    description:
+      '`supplier_code`: by the supplier product code, as the ERP imports; `barcode`: by the GTIN'
+  })
+  public matchedBy: ItemMatchType
+  @ApiProperty({ description: 'ERP units in each invoice unit', example: 12 })
+  public packageQuantity: number
+  @ApiProperty({
+    type: 'integer',
+    nullable: true,
+    description: 'Cost with taxes in the ERP, per ERP unit'
+  })
+  public costInCents: number | null
+}
+
+class ItemCheckResponseDto implements ItemCheck {
+  @ApiProperty({
+    enum: ItemCheckStatus,
+    enumName: 'ItemCheckStatus',
+    description: `\`cost_diverges\`: the invoice unit cost is ${INCOMING_INVOICE_RULES.ITEM_COST_TOLERANCE_PERCENT}% or more away from the ERP cost (only a reference: the ERP cost is often wrong); \`not_registered\`, \`no_cost\`, \`ok\``
+  })
+  public status: ItemCheckStatus
+  @ApiProperty({ type: ItemProductResponseDto, nullable: true })
+  public product: ItemProductResponseDto | null
+  @ApiProperty({
+    type: 'integer',
+    nullable: true,
+    description:
+      'Invoice cost per ERP unit, with discount, freight, insurance, other expenses, ICMS ST and IPI'
+  })
+  public invoiceUnitCostInCents: number | null
+  @ApiProperty({ type: Number, nullable: true, example: 4.2 })
+  public costVariationPercent: number | null
+}
+
 export class IncomingInvoiceDetailResponseDto
   extends IncomingInvoiceSummaryResponseDto
   implements IncomingInvoiceDetail
 {
-  @ApiProperty({
-    type: InvoiceEntryResponseDto,
-    nullable: true,
-    description:
-      'The entry of the invoice in the ERP; `null` when not entered yet'
-  })
-  public entry: InvoiceEntryResponseDto | null
-
   @ApiProperty({
     description: 'Not entered and without a conclusive manifestation'
   })
@@ -408,6 +554,14 @@ export class IncomingInvoiceDetailResponseDto
     description: 'The NF-e read from the XML'
   })
   public document: InvoiceDocumentResponseDto
+
+  @ApiProperty({
+    type: ItemCheckResponseDto,
+    isArray: true,
+    description:
+      'Each item checked against the ERP catalog, in the order of `document.items`'
+  })
+  public itemChecks: ItemCheckResponseDto[]
 
   constructor(detail: IncomingInvoiceDetail) {
     super()

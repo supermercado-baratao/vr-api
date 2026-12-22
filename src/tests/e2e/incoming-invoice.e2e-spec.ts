@@ -2,11 +2,16 @@ import { NestFastifyApplication } from '@nestjs/platform-fastify'
 
 import { IncomingInvoiceRepository } from '@/modules/incoming-invoice/incoming-invoice.repository'
 import {
+  EntryIssue,
+  EntryIssues,
   IncomingInvoiceDetail,
   InvoiceDirection,
   InvoicePurpose,
+  ItemCheckStatus,
+  ItemMatchType,
   ManifestationStatus,
-  PendingInvoices
+  PendingInvoices,
+  UnconfirmedInvoices
 } from '@/modules/incoming-invoice/incoming-invoice.types'
 import orchestrator, { API_KEYS } from '@/tests/orchestrator'
 
@@ -129,7 +134,13 @@ describe('Incoming invoices', () => {
           tradeName: 'EXEMPLO'
         },
         totalInCents: 124500,
-        manifestation: ManifestationStatus.Acknowledged
+        manifestation: ManifestationStatus.Acknowledged,
+        authorizedAt: '2026-12-20T08:00:00-03:00',
+        manifestationDeadline: '2027-03-20',
+        daysToDeadline: 88,
+        firstDueDate: null,
+        overdue: false,
+        entry: null
       })
     })
 
@@ -236,13 +247,240 @@ describe('Incoming invoices', () => {
       expect(detail).toMatchObject({
         pending: false,
         urgent: false,
-        entry: { id: 1, entryDate: '2026-12-02', finalized: false }
+        entry: {
+          id: 1,
+          entryDate: '2026-12-02',
+          finalized: false,
+          totalInCents: 124500
+        }
       })
     })
 
     it('Returns 404 for an unknown key and 400 for a malformed one', async () => {
       expect((await get(`/incoming-invoices/${key(99)}`)).statusCode).toBe(404)
       expect((await get('/incoming-invoices/123')).statusCode).toBe(400)
+    })
+  })
+
+  describe('Overdue installments in the pending list', () => {
+    it('Tells the earliest due date and whether it has passed', async () => {
+      await orchestrator.createIncomingInvoice({
+        accessKey: key(1),
+        number: 1,
+        issuedAt: '2026-12-01T09:00:00-03:00',
+        installments: [
+          { number: '002', dueDate: '2027-01-15', amount: '622.50' },
+          { number: '001', dueDate: '2026-12-15', amount: '622.50' }
+        ]
+      })
+      await orchestrator.createIncomingInvoice({
+        accessKey: key(2),
+        number: 2,
+        issuedAt: '2026-12-02T09:00:00-03:00',
+        installments: [
+          { number: '001', dueDate: '2026-12-22', amount: '1245.00' }
+        ]
+      })
+
+      const pending = await getPending()
+
+      expect(pending.summary.overdue).toBe(1)
+      expect(
+        pending.invoices.map(({ firstDueDate, overdue }) => [
+          firstDueDate,
+          overdue
+        ])
+      ).toEqual([
+        ['2026-12-15', true],
+        ['2026-12-22', false]
+      ])
+    })
+  })
+
+  describe('List the entered invoices awaiting the confirmation (GET /incoming-invoices/unconfirmed)', () => {
+    it('Lists the entered ones without a conclusive manifestation and within the deadline, closest first', async () => {
+      // Autorizada há 80 dias: faltam 10 para o prazo de 90
+      await orchestrator.createIncomingInvoice({
+        accessKey: key(1),
+        number: 1,
+        issuedAt: '2026-10-03T10:00:00-03:00'
+      })
+      await orchestrator.createInvoiceEntry(key(1))
+      await orchestrator.createIncomingInvoice({
+        accessKey: key(2),
+        number: 2,
+        issuedAt: '2026-12-10T10:00:00-03:00'
+      })
+      await orchestrator.createInvoiceEntry(key(2))
+      // Prazo vencido: a operação já pode ser presumida confirmada
+      await orchestrator.createIncomingInvoice({
+        accessKey: key(3),
+        issuedAt: '2026-09-20T10:00:00-03:00'
+      })
+      await orchestrator.createInvoiceEntry(key(3))
+      // Confirmada, ou ainda sem lançamento: fora da lista
+      await orchestrator.createIncomingInvoice({
+        accessKey: key(4),
+        manifestationId: 1
+      })
+      await orchestrator.createInvoiceEntry(key(4))
+      await orchestrator.createIncomingInvoice({ accessKey: key(5) })
+
+      const response = await get('/incoming-invoices/unconfirmed')
+
+      expect(response.statusCode).toBe(200)
+      const unconfirmed = response.json<UnconfirmedInvoices>()
+      expect(unconfirmed).toMatchObject({
+        today: TODAY,
+        deadlineDays: 90,
+        summary: { total: 2, urgent: 0, totalInCents: 2 * 124500 }
+      })
+      expect(
+        unconfirmed.invoices.map(
+          ({ number, manifestationDeadline, daysToDeadline }) => [
+            number,
+            manifestationDeadline,
+            daysToDeadline
+          ]
+        )
+      ).toEqual([
+        [1, '2027-01-01', 10],
+        [2, '2027-03-10', 78]
+      ])
+      expect(unconfirmed.invoices[0].entry).toMatchObject({ id: 1 })
+    })
+  })
+
+  describe('List the entry issues (GET /incoming-invoices/entry-issues)', () => {
+    it('Points out the entries not finalized or with another total', async () => {
+      await orchestrator.createIncomingInvoice({ accessKey: key(1), number: 1 })
+      await orchestrator.createInvoiceEntry(key(1), { finalized: false })
+      await orchestrator.createIncomingInvoice({ accessKey: key(2), number: 2 })
+      await orchestrator.createInvoiceEntry(key(2), { total: '1200.00' })
+      await orchestrator.createIncomingInvoice({ accessKey: key(3), number: 3 })
+      await orchestrator.createInvoiceEntry(key(3))
+
+      const response = await get('/incoming-invoices/entry-issues')
+
+      expect(response.statusCode).toBe(200)
+      const { invoices } = response.json<EntryIssues>()
+      expect(invoices.map(({ number, issues }) => [number, issues])).toEqual([
+        [1, [EntryIssue.NotFinalized]],
+        [2, [EntryIssue.TotalMismatch]]
+      ])
+      expect(invoices[1].entry).toMatchObject({ totalInCents: 120000 })
+    })
+  })
+
+  describe('Check the items against the VR catalog (GET /incoming-invoices/:accessKey)', () => {
+    it('Finds the product by the supplier code first, then by the GTIN', async () => {
+      await orchestrator.createProduct({
+        id: 10,
+        description: 'LEITE EXEMPLO 1L',
+        store: { price: '5.9900', cost: '4.2500' }
+      })
+      await orchestrator.createProduct({
+        id: 11,
+        description: 'CAFE EXEMPLO 250G',
+        codes: [
+          { code: '7890000000024' },
+          { code: '17890000000021', quantity: 10 }
+        ],
+        store: { price: '12.9900', cost: '6.0000' }
+      })
+      await orchestrator.createProduct({
+        id: 12,
+        description: 'SABAO EXEMPLO',
+        store: { price: '3.0000', cost: '0' }
+      })
+      await orchestrator.createIncomingInvoice({
+        accessKey: key(1),
+        items: [
+          {
+            description: 'LEITE 12X1L',
+            code: 'L12',
+            quantity: '2',
+            unitPrice: '51.00'
+          },
+          {
+            description: 'CAFE 10X250G',
+            code: 'C10',
+            ean: '17890000000021',
+            taxableEan: '7890000000024',
+            quantity: '1',
+            unitPrice: '90.00'
+          },
+          {
+            description: 'SABAO',
+            code: 'S1',
+            quantity: '1',
+            unitPrice: '2.00'
+          },
+          {
+            description: 'NOVIDADE',
+            code: 'N1',
+            quantity: '1',
+            unitPrice: '9.00'
+          }
+        ]
+      })
+      await orchestrator.createSupplierProduct({
+        productId: 10,
+        code: 'OUTRO',
+        packageQuantity: 1,
+        extraCode: { code: 'L12', packageQuantity: 12 }
+      })
+      await orchestrator.createSupplierProduct({ productId: 12, code: 'S1' })
+
+      const detail = (
+        await get(`/incoming-invoices/${key(1)}`)
+      ).json<IncomingInvoiceDetail>()
+
+      expect(detail.itemChecks).toEqual([
+        {
+          status: ItemCheckStatus.Ok,
+          product: {
+            id: 10,
+            description: 'LEITE EXEMPLO 1L',
+            matchedBy: ItemMatchType.SupplierCode,
+            packageQuantity: 12,
+            costInCents: 425
+          },
+          invoiceUnitCostInCents: 425,
+          costVariationPercent: 0
+        },
+        {
+          // 90,00 por 10 unidades = 9,00, 50% acima do custo de 6,00
+          status: ItemCheckStatus.CostDiverges,
+          product: {
+            id: 11,
+            description: 'CAFE EXEMPLO 250G',
+            matchedBy: ItemMatchType.Barcode,
+            packageQuantity: 10,
+            costInCents: 600
+          },
+          invoiceUnitCostInCents: 900,
+          costVariationPercent: 50
+        },
+        {
+          status: ItemCheckStatus.NoCost,
+          product: {
+            id: 12,
+            description: 'SABAO EXEMPLO',
+            matchedBy: ItemMatchType.SupplierCode,
+            packageQuantity: 1,
+            costInCents: null
+          },
+          invoiceUnitCostInCents: 200,
+          costVariationPercent: null
+        },
+        {
+          status: ItemCheckStatus.NotRegistered,
+          product: null,
+          invoiceUnitCostInCents: null,
+          costVariationPercent: null
+        }
+      ])
     })
   })
 

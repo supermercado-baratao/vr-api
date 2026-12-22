@@ -49,6 +49,7 @@ describe('parseNfeXml', () => {
       number: 1,
       code: 'P1',
       ean: '7890000000017',
+      taxableEan: null,
       description: 'ACUCAR CRISTAL EXEMPLO 10X1KG',
       ncm: '17011400',
       cest: null,

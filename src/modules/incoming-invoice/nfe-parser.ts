@@ -115,14 +115,18 @@ const toItem = (det: XmlNode): InvoiceItem => {
   const taxes = node(det.imposto) ?? {}
   const icms = onlyChild(node(taxes.ICMS)) ?? {}
   const ipi = onlyChild(node(taxes.IPI)) ?? {}
-  const ean = text(product.cEAN)
+  const gtin = (value: XmlValue) => {
+    const raw = text(value)
+    return raw && /^\d+$/.test(raw) ? raw : null
+  }
   const origin = text(icms.orig)
   const situation = text(icms.CST) ?? text(icms.CSOSN)
 
   return {
     number: number(det['@nItem']) ?? 0,
     code: text(product.cProd) ?? '',
-    ean: ean && /^\d+$/.test(ean) ? ean : null,
+    ean: gtin(product.cEAN),
+    taxableEan: gtin(product.cEANTrib),
     description: text(product.xProd) ?? '',
     ncm: text(product.NCM),
     cest: text(product.CEST),

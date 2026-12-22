@@ -69,7 +69,19 @@ export const INCOMING_INVOICE_RULES = {
    * Notas emitidas antes disso são ignoradas por padrão: as anteriores à
    * migração do Sambanet para o VR foram lançadas no sistema antigo
    */
-  DEFAULT_SINCE: '2026-01-01'
+  DEFAULT_SINCE: '2026-01-01',
+  /**
+   * Prazo do manifesto conclusivo (confirmação, desconhecimento ou operação
+   * não realizada), contado da autorização da NF-e. Era 180 dias e passou a
+   * 90 em 01/06/2026 (Ajuste SINIEF 14/2026, NT 2020.001 v1.60). Depois dele
+   * a operação pode ser presumida confirmada
+   */
+  MANIFESTATION_DEADLINE_DAYS: 90,
+  /**
+   * Diferença entre o custo unitário da nota e o custo do VR a partir da qual
+   * o item é apontado. Só referência: o custo do VR nem sempre está certo
+   */
+  ITEM_COST_TOLERANCE_PERCENT: 25
 } as const
 
 export type Address = {
@@ -104,6 +116,8 @@ export type InvoiceItem = {
   code: string
   /** GTIN; `null` quando a nota traz `SEM GTIN` */
   ean: string | null
+  /** GTIN da unidade tributável (`cEANTrib`), muitas vezes o da caixa */
+  taxableEan: string | null
   description: string
   ncm: string | null
   cest: string | null
@@ -239,6 +253,16 @@ export type InvoiceSupplier = {
   tradeName: string | null
 }
 
+/** Lançamento da nota no VR (`notaentrada`) */
+export type InvoiceEntry = {
+  id: number
+  /** `YYYY-MM-DD` */
+  entryDate: string
+  finalized: boolean
+  /** Valor total lançado no VR */
+  totalInCents: number
+}
+
 /** Uma nota recebida pelo VR Gerenciador XML (`notaentradanfe`) */
 export type IncomingInvoiceSummary = {
   accessKey: string
@@ -258,6 +282,26 @@ export type IncomingInvoiceSummary = {
   supplier: InvoiceSupplier
   totalInCents: number
   manifestation: ManifestationStatus
+  /** Autorização na SEFAZ (`dhRecbto`), com o fuso dela (ISO 8601) */
+  authorizedAt: string | null
+  /** Último dia (`YYYY-MM-DD`) para o manifesto conclusivo */
+  manifestationDeadline: string
+  /** Dias até o prazo do manifesto; negativo quando já passou */
+  daysToDeadline: number
+  /** Vencimento mais próximo das duplicatas (`YYYY-MM-DD`) */
+  firstDueDate: string | null
+  /** Alguma duplicata já venceu */
+  overdue: boolean
+  /** `null` quando a nota ainda não foi lançada no VR */
+  entry: InvoiceEntry | null
+}
+
+/** Uma lista de notas com o resumo dela */
+export type InvoiceListSummary = {
+  total: number
+  urgent: number
+  overdue: number
+  totalInCents: number
 }
 
 export type PendingInvoices = {
@@ -265,17 +309,75 @@ export type PendingInvoices = {
   since: string
   today: string
   urgentAfterDays: number
-  summary: { total: number; urgent: number; totalInCents: number }
+  summary: InvoiceListSummary
   /** Da emissão mais antiga para a mais recente */
   invoices: IncomingInvoiceSummary[]
 }
 
-/** Lançamento da nota no VR (`notaentrada`) */
-export type InvoiceEntry = {
-  id: number
-  /** `YYYY-MM-DD` */
-  entryDate: string
-  finalized: boolean
+/** Notas lançadas no VR que ainda esperam a confirmação da operação */
+export type UnconfirmedInvoices = {
+  today: string
+  deadlineDays: number
+  summary: InvoiceListSummary
+  /** Do prazo mais próximo para o mais distante */
+  invoices: IncomingInvoiceSummary[]
+}
+
+/** Problema no lançamento de uma nota no VR */
+export enum EntryIssue {
+  /** O lançamento foi aberto e não foi finalizado */
+  NotFinalized = 'not_finalized',
+  /** O valor lançado difere do total do XML */
+  TotalMismatch = 'total_mismatch'
+}
+
+export type InvoiceWithEntryIssues = IncomingInvoiceSummary & {
+  issues: EntryIssue[]
+}
+
+export type EntryIssues = {
+  since: string
+  today: string
+  invoices: InvoiceWithEntryIssues[]
+}
+
+/** Como o item da nota chegou ao produto do VR */
+export enum ItemMatchType {
+  /** Código do produto no fornecedor (`produtofornecedor`), como o VR importa */
+  SupplierCode = 'supplier_code',
+  /** GTIN da nota em `produtoautomacao` */
+  Barcode = 'barcode'
+}
+
+export enum ItemCheckStatus {
+  Ok = 'ok',
+  /** Nenhum produto do VR com o código do fornecedor nem com o EAN */
+  NotRegistered = 'not_registered',
+  /** Produto sem custo na loja: não há com o que comparar */
+  NoCost = 'no_cost',
+  /** Custo unitário da nota fora de `ITEM_COST_TOLERANCE_PERCENT` do VR */
+  CostDiverges = 'cost_diverges'
+}
+
+/** O item da nota conferido com o cadastro do VR */
+export type ItemCheck = {
+  status: ItemCheckStatus
+  product: {
+    id: number
+    description: string
+    matchedBy: ItemMatchType
+    /** Unidades do VR em cada unidade da nota (`qtdembalagem`) */
+    packageQuantity: number
+    /** Custo com imposto no VR, por unidade do VR */
+    costInCents: number | null
+  } | null
+  /**
+   * Custo da nota por unidade do VR: valor do item com desconto, frete,
+   * seguro, outras despesas, ICMS ST e IPI, dividido pelas unidades
+   */
+  invoiceUnitCostInCents: number | null
+  /** Variação do custo do VR para o da nota, com uma casa */
+  costVariationPercent: number | null
 }
 
 export type InvoiceEvent = {
@@ -288,10 +390,10 @@ export type InvoiceEvent = {
 }
 
 export type IncomingInvoiceDetail = IncomingInvoiceSummary & {
-  /** `null` quando a nota ainda não foi lançada no VR */
-  entry: InvoiceEntry | null
   /** Pendente: sem lançamento e sem manifesto conclusivo */
   pending: boolean
   events: InvoiceEvent[]
   document: InvoiceDocument
+  /** Conferência de cada item com o VR, na ordem de `document.items` */
+  itemChecks: ItemCheck[]
 }

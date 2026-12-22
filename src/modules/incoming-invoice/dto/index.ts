@@ -3,7 +3,9 @@ export {
   PendingInvoicesQueryDto
 } from './incoming-invoice-request.dto'
 export {
+  EntryIssuesResponseDto,
   IncomingInvoiceDetailResponseDto,
   IncomingInvoiceSummaryResponseDto,
-  PendingInvoicesResponseDto
+  PendingInvoicesResponseDto,
+  UnconfirmedInvoicesResponseDto
 } from './incoming-invoice-response.dto'

@@ -66,16 +66,18 @@ Para gerar uma chave: `openssl rand -base64 48 | tr '+/' '-_' | tr -d '='`.
 
 ## Endpoints
 
-| Método | Rota                                | Autenticação | Descrição                                                    |
-| ------ | ----------------------------------- | ------------ | ------------------------------------------------------------ |
-| `GET`  | `/health`                           | —            | Health check (`SELECT 1` no VR)                              |
-| `GET`  | `/products`                         | API key      | Busca produtos pela descrição (paginado)                     |
-| `GET`  | `/products/codes/:code`             | API key      | Produto por código de barras ou código interno               |
-| `POST` | `/offers/validate`                  | API key      | Confere os preços de uma oferta contra o VR (não grava nada) |
-| `GET`  | `/price-audit`                      | API key      | Aponta reajustes de preço suspeitos do dia                   |
-| `GET`  | `/incoming-invoices/pending`        | API key      | Notas de compra sem lançamento nem manifesto conclusivo      |
-| `GET`  | `/incoming-invoices/:accessKey`     | API key      | Uma nota recebida, com o XML lido                            |
-| `GET`  | `/incoming-invoices/:accessKey/xml` | API key      | O XML da nota, como o VR guardou                             |
+| Método | Rota                                | Autenticação | Descrição                                                       |
+| ------ | ----------------------------------- | ------------ | --------------------------------------------------------------- |
+| `GET`  | `/health`                           | —            | Health check (`SELECT 1` no VR)                                 |
+| `GET`  | `/products`                         | API key      | Busca produtos pela descrição (paginado)                        |
+| `GET`  | `/products/codes/:code`             | API key      | Produto por código de barras ou código interno                  |
+| `POST` | `/offers/validate`                  | API key      | Confere os preços de uma oferta contra o VR (não grava nada)    |
+| `GET`  | `/price-audit`                      | API key      | Aponta reajustes de preço suspeitos do dia                      |
+| `GET`  | `/incoming-invoices/pending`        | API key      | Notas de compra sem lançamento nem manifesto conclusivo         |
+| `GET`  | `/incoming-invoices/unconfirmed`    | API key      | Notas lançadas que ainda esperam a confirmação, dentro do prazo |
+| `GET`  | `/incoming-invoices/entry-issues`   | API key      | Notas com lançamento não finalizado ou de outro valor           |
+| `GET`  | `/incoming-invoices/:accessKey`     | API key      | Uma nota recebida, com o XML lido                               |
+| `GET`  | `/incoming-invoices/:accessKey/xml` | API key      | O XML da nota, como o VR guardou                                |
 
 ### Autenticação
 
@@ -179,6 +181,27 @@ A lista vem da emissão mais antiga para a mais recente. Cada nota traz `ageInDa
 `GET /incoming-invoices/:accessKey` devolve qualquer nota recebida, pendente ou não, com `entry` (o lançamento no VR, ou `null`), `pending`, os eventos registrados em `notaentradanfeevento` e `document`, a NF-e lida do XML: emitente, destinatário, itens com impostos, totais, transporte, duplicatas, pagamentos, protocolo de autorização, notas referenciadas e informações adicionais. Valores em centavos; quantidade e preço unitário com as casas do XML. O leitor (`nfe-parser.ts`) foi conferido com as 5.460 notas de 2026 do VR: todas leram, com o total igual ao `valortotal` do VR e a soma dos itens igual ao `vProd`.
 
 `GET /incoming-invoices/:accessKey/xml` devolve o XML como o VR guardou (`application/xml`).
+
+Toda nota da lista traz também:
+
+- `manifestationDeadline` e `daysToDeadline`: o prazo do manifesto conclusivo, **90 dias da autorização** (`dhRecbto`) desde 01/06/2026, pelo Ajuste SINIEF 14/2026 e a NT 2020.001 v1.60 (antes eram 180). Vencido o prazo, a operação pode ser presumida confirmada. O valor fica em `MANIFESTATION_DEADLINE_DAYS`.
+- `firstDueDate` e `overdue`: o vencimento mais próximo das duplicatas e se ele já passou. Numa nota sem lançamento, é boleto que pode ser cobrado sem a mercadoria ter entrado.
+- `entry`: o lançamento no VR (com o valor lançado), ou `null`.
+
+`GET /incoming-invoices/unconfirmed` lista as notas **lançadas** que ainda estão só com ciência (ou sem manifestação) e cujo prazo não venceu, do prazo mais próximo para o mais distante: são as que ainda pedem a confirmação da operação. Em 2026, 5.214 das 5.216 notas lançadas estavam assim.
+
+`GET /incoming-invoices/entry-issues?since=` lista as notas com lançamento **não finalizado** (`not_finalized`) ou com valor lançado diferente do XML (`total_mismatch`). Como o VR importa o valor do XML, a segunda nunca apareceu em 2026; ela fica como proteção.
+
+No detalhe, `itemChecks` confere cada item com o cadastro do VR, na ordem de `document.items`. O produto é achado como o próprio VR importa a nota: pelo código do produto no fornecedor (`produtofornecedor.codigoexterno` e `produtofornecedorcodigoexterno`), com a embalagem cadastrada ali (`qtdembalagem`), e, sem ele, pelo `cEAN` e depois pelo `cEANTrib` em `produtoautomacao`. O custo da nota por unidade do VR (valor do item menos desconto, mais frete, seguro, outras despesas, ICMS ST e IPI, dividido pela quantidade vezes a embalagem) é comparado com o `custocomimposto` da loja:
+
+| Status           | Quando                                                                     |
+| ---------------- | -------------------------------------------------------------------------- |
+| `not_registered` | Nenhum produto com o código do fornecedor nem com o GTIN                   |
+| `cost_diverges`  | Custo da nota a 25% ou mais do custo do VR (`ITEM_COST_TOLERANCE_PERCENT`) |
+| `no_cost`        | Produto sem custo na loja                                                  |
+| `ok`             | —                                                                          |
+
+Em 150 notas lançadas (1.330 itens), todos os itens acharam o produto e 3,5% divergiram 25% ou mais. Boa parte das divergências é embalagem errada no cadastro do fornecedor (refrigerante com `x6` vendido por unidade), o que também vale corrigir.
 
 ### Observabilidade
 

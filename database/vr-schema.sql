@@ -123,7 +123,26 @@ CREATE TABLE notaentrada (
   id_fornecedor integer NOT NULL REFERENCES fornecedor (id),
   dataentrada date NOT NULL,
   id_situacaonotaentrada integer NOT NULL,
-  chavenfe varchar(44) NOT NULL DEFAULT ''
+  chavenfe varchar(44) NOT NULL DEFAULT '',
+  valortotal numeric(11, 2) NOT NULL DEFAULT 0
+);
+
+-- Código do produto em cada fornecedor (`codigoexterno`, o `cProd` da nota) e
+-- quantas unidades do VR vêm em cada unidade dele: é assim que o VR importa o XML
+CREATE TABLE produtofornecedor (
+  id serial PRIMARY KEY,
+  id_produto integer NOT NULL REFERENCES produto (id),
+  id_fornecedor integer NOT NULL REFERENCES fornecedor (id),
+  codigoexterno varchar(40),
+  qtdembalagem integer
+);
+
+-- Outros códigos do mesmo produto no fornecedor
+CREATE TABLE produtofornecedorcodigoexterno (
+  id serial PRIMARY KEY,
+  id_produtofornecedor bigint NOT NULL REFERENCES produtofornecedor (id),
+  codigoexterno varchar(40),
+  qtdembalagem integer
 );
 
 -- Tabelas de domínio com os valores do VR

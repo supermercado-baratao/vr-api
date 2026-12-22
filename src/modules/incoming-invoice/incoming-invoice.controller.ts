@@ -14,9 +14,11 @@ import {
 import { ErrorResponseDto } from '@/common/dto'
 import {
   AccessKeyRequestParamsDto,
+  EntryIssuesResponseDto,
   IncomingInvoiceDetailResponseDto,
   PendingInvoicesQueryDto,
-  PendingInvoicesResponseDto
+  PendingInvoicesResponseDto,
+  UnconfirmedInvoicesResponseDto
 } from '@/modules/incoming-invoice/dto'
 import { IncomingInvoiceService } from '@/modules/incoming-invoice/incoming-invoice.service'
 
@@ -44,6 +46,38 @@ export class IncomingInvoiceController {
   ): Promise<PendingInvoicesResponseDto> {
     const pending = await this.incomingInvoiceService.getPending(query.since)
     return new PendingInvoicesResponseDto(pending)
+  }
+
+  @Get('unconfirmed')
+  @ApiOperation({
+    summary: 'List the entered invoices still awaiting the confirmation',
+    description:
+      'Read-only: invoices entered in the ERP with no conclusive manifestation (only awareness, or nothing) whose manifestation deadline has not passed yet, closest deadline first. After the deadline the operation may be presumed confirmed'
+  })
+  @ApiOkResponse({
+    description: 'The unconfirmed invoices have been listed',
+    type: UnconfirmedInvoicesResponseDto
+  })
+  async getUnconfirmed(): Promise<UnconfirmedInvoicesResponseDto> {
+    const unconfirmed = await this.incomingInvoiceService.getUnconfirmed()
+    return new UnconfirmedInvoicesResponseDto(unconfirmed)
+  }
+
+  @Get('entry-issues')
+  @ApiOperation({
+    summary: 'List the invoices with a problem in their ERP entry',
+    description:
+      'Read-only: invoices issued since `since` whose entry in the ERP was not finalized or has a total different from the XML, oldest first'
+  })
+  @ApiOkResponse({
+    description: 'The invoices with entry issues have been listed',
+    type: EntryIssuesResponseDto
+  })
+  async getEntryIssues(
+    @Query() query: PendingInvoicesQueryDto
+  ): Promise<EntryIssuesResponseDto> {
+    const issues = await this.incomingInvoiceService.getEntryIssues(query.since)
+    return new EntryIssuesResponseDto(issues)
   }
 
   @Get(':accessKey')
