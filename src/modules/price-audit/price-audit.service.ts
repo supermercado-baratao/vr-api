@@ -1,11 +1,14 @@
 import { Injectable } from '@nestjs/common'
 
 import {
+  NewProductRow,
   PriceAuditRepository,
   PriceChangeRow,
   ScheduledPriceRow
 } from '@/modules/price-audit/price-audit.repository'
 import {
+  NewProduct,
+  NewProductsAudit,
   PriceAudit,
   PriceChange,
   ScheduledPrice
@@ -66,8 +69,29 @@ const toScheduled = (row: ScheduledPriceRow): ScheduledPrice => {
   }
 }
 
+const toNewProduct = (row: NewProductRow): NewProduct => {
+  const costInCents = toCost(row.cost_in_cents)
+  return {
+    product: {
+      id: row.product_id,
+      description: row.description,
+      unit: row.unit
+    },
+    registeredAt: row.registered_at,
+    registeredBy:
+      row.user_id === null
+        ? null
+        : { id: row.user_id, login: row.user_login!, name: row.user_name! },
+    active: row.active,
+    priceInCents: row.price_in_cents,
+    nextDayPriceInCents: row.next_day_price_in_cents,
+    costInCents,
+    ...assessPriceChange(null, row.price_in_cents, costInCents)
+  }
+}
+
 /**
- * Auditoria dos reajustes de preço. Só aponta: a correção é feita no próprio
+ * Auditoria dos reajustes de preço e dos produtos cadastrados. Só aponta: a correção é feita no próprio
  * VR.
  */
 @Injectable()
@@ -87,6 +111,19 @@ export class PriceAuditService {
       summary: countByStatus(changes),
       changes: sortBySeverity(changes),
       scheduled: sortBySeverity(scheduledRows.map(toScheduled))
+    }
+  }
+
+  /** `date` (`YYYY-MM-DD`) padrão: hoje no relógio do VR */
+  async auditNewProducts(date?: string): Promise<NewProductsAudit> {
+    const auditedDate = date ?? (await this.repository.findToday())
+    const products = (await this.repository.findNewProducts(auditedDate)).map(
+      toNewProduct
+    )
+    return {
+      date: auditedDate,
+      summary: countByStatus(products),
+      products: sortBySeverity(products)
     }
   }
 }

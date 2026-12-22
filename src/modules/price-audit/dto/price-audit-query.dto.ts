@@ -4,7 +4,7 @@ import { IsDateString, IsOptional, Matches } from 'class-validator'
 export class PriceAuditQueryDto {
   @ApiPropertyOptional({
     description:
-      'Day to audit (`YYYY-MM-DD`), by the ERP movement date. Defaults to today in the store time zone',
+      'Day to audit (`YYYY-MM-DD`): the ERP movement date of the price changes, or the day the products were registered. Defaults to today in the store time zone',
     example: '2026-12-21'
   })
   @IsOptional()

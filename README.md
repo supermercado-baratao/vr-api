@@ -73,6 +73,7 @@ Para gerar uma chave: `openssl rand -base64 48 | tr '+/' '-_' | tr -d '='`.
 | `GET`  | `/products/codes/:code`             | API key      | Produto por código de barras ou código interno                  |
 | `POST` | `/offers/validate`                  | API key      | Confere os preços de uma oferta contra o VR (não grava nada)    |
 | `GET`  | `/price-audit`                      | API key      | Aponta reajustes de preço suspeitos do dia                      |
+| `GET`  | `/price-audit/new-products`         | API key      | Produtos cadastrados no dia, com os preços suspeitos            |
 | `GET`  | `/incoming-invoices/pending`        | API key      | Notas de compra sem lançamento nem manifesto conclusivo         |
 | `GET`  | `/incoming-invoices/unconfirmed`    | API key      | Notas lançadas que ainda esperam a confirmação, dentro do prazo |
 | `GET`  | `/incoming-invoices/entry-issues`   | API key      | Notas com lançamento não finalizado ou de outro valor           |
@@ -167,6 +168,10 @@ Em `scheduled` vêm os produtos ativos cujo preço agendado para o dia seguinte 
 | `critical` | `near_zero_price` (abaixo de R$ 0,10), `sharp_drop` (−70% ou mais), `sharp_raise` (+200% ou mais) |
 | `warning`  | `drop` (−30% ou mais), `raise` (+100% ou mais), `below_cost` (abaixo do custo com imposto)        |
 | `ok`       | —                                                                                                 |
+
+#### Produtos cadastrados
+
+`GET /price-audit/new-products?date=AAAA-MM-DD` lista os produtos cadastrados no dia (`produto.datacadastro`) que têm cadastro na loja de `VR_STORE_ID`, inclusive os inativos (`active`), com o preço e o custo de agora. Sem `date`, vale o dia de hoje no relógio do VR. O preço de agora é conferido com as mesmas regras, como um preço sem preço anterior: um produto cadastrado sem preço (`priceInCents: 0`) é `near_zero_price`, e um abaixo do custo é `below_cost`. `registeredBy` é quem deu o primeiro preço ao produto no dia do cadastro (o `logpreco` sem preço anterior), ou `null` quando o VR não registrou esse preço. A lista vem do mais grave ao menos grave e, em cada status, do cadastro mais recente, com `summary` contando os produtos por status.
 
 O custo nunca deixa um reajuste crítico. No VR ele muitas vezes está errado, como o custo da caixa num produto vendido por unidade. Os limites, em `PRICE_AUDIT_THRESHOLDS`, foram calibrados com 180 dias de reajustes da loja: ±30% marcaria cerca de 5 reajustes por dia, a maioria legítimos, como fim de oferta, enquanto os erros reais passaram de −70%. Produtos recém-cadastrados, sem preço anterior, são conferidos só pelo preço novo e pelo custo.
 

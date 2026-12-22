@@ -1,6 +1,8 @@
 import { ApiProperty } from '@nestjs/swagger'
 
 import {
+  NewProduct,
+  NewProductsAudit,
   PRICE_AUDIT_THRESHOLDS,
   PriceAudit,
   PriceAuditCurrentPrice,
@@ -184,6 +186,85 @@ export class ScheduledPriceResponseDto
 
   @ApiProperty({ type: 'integer', nullable: true, example: 800 })
   public costInCents: number | null
+}
+
+export class NewProductResponseDto
+  extends PriceAssessmentResponseDto
+  implements NewProduct
+{
+  @ApiProperty({ type: PriceAuditProductResponseDto })
+  public product: PriceAuditProductResponseDto
+
+  @ApiProperty({
+    description: 'When the product was registered, in the store time zone',
+    example: '2026-12-21T09:12:40'
+  })
+  public registeredAt: string
+
+  @ApiProperty({
+    type: PriceAuditUserResponseDto,
+    nullable: true,
+    description:
+      'Who gave the product its first price in the store, on the day it was registered. `null` when the ERP did not log it'
+  })
+  public registeredBy: PriceAuditUserResponseDto | null
+
+  @ApiProperty({
+    description: 'Whether the product is active in the store',
+    example: true
+  })
+  public active: boolean
+
+  @ApiProperty({
+    type: 'integer',
+    description:
+      'Sale price now, in cents. `0` is a product registered without a price',
+    example: 2490
+  })
+  public priceInCents: number
+
+  @ApiProperty({
+    type: 'integer',
+    nullable: true,
+    description: 'Sale price scheduled for the next day, in cents',
+    example: 2490
+  })
+  public nextDayPriceInCents: number | null
+
+  @ApiProperty({
+    type: 'integer',
+    nullable: true,
+    description: 'Cost with taxes now, in cents. `null` when not registered',
+    example: 1830
+  })
+  public costInCents: number | null
+}
+
+export class NewProductsResponseDto implements NewProductsAudit {
+  @ApiProperty({
+    description: 'Day the products were registered',
+    example: '2026-12-21'
+  })
+  public date: string
+
+  @ApiProperty({
+    description: 'Number of products registered on the day per status',
+    example: { critical: 1, warning: 0, ok: 4 }
+  })
+  public summary: Record<PriceAuditStatus, number>
+
+  @ApiProperty({
+    type: [NewProductResponseDto],
+    description:
+      'Products registered on the day that are in the store, from the most to the least severe and, within each status, from the latest'
+  })
+  public products: NewProductResponseDto[]
+
+  constructor(audit: NewProductsAudit) {
+    this.date = audit.date
+    this.summary = audit.summary
+    this.products = audit.products
+  }
 }
 
 export class PriceAuditResponseDto implements PriceAudit {

@@ -14,6 +14,8 @@ export type ProductFixture = {
   id: number
   description?: string
   shortDescription?: string | null
+  /** `produto.datacadastro`, `YYYY-MM-DD HH:mm:ss`; padrão: agora */
+  registeredAt?: string
   /** `tipoembalagem.id` (0 = UN, 4 = KG, 5 = FD, ...) */
   packagingTypeId?: number
   codes?: { code: string; quantity?: number; packagingTypeId?: number }[]
@@ -156,14 +158,15 @@ const createProduct = async ({
   id,
   description = `PRODUTO ${id}`,
   shortDescription = null,
+  registeredAt,
   packagingTypeId = 0,
   codes = [],
   store = { price: '1.0000' }
 }: ProductFixture) => {
   await fixtures!.query(
-    `INSERT INTO produto (id, descricaocompleta, descricaoreduzida, id_tipoembalagem)
-     VALUES ($1, $2, $3, $4)`,
-    [id, description, shortDescription, packagingTypeId]
+    `INSERT INTO produto (id, descricaocompleta, descricaoreduzida, id_tipoembalagem, datacadastro)
+     VALUES ($1, $2, $3, $4, coalesce($5::timestamp, now()))`,
+    [id, description, shortDescription, packagingTypeId, registeredAt ?? null]
   )
   for (const code of codes) {
     await fixtures!.query(
