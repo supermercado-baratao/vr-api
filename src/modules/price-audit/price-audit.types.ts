@@ -102,6 +102,38 @@ export type ScheduledPrice = PriceAssessment & {
   costInCents: number | null
 }
 
+/**
+ * Produto cadastrado no VR (`produto.datacadastro`) que tem cadastro na loja,
+ * conferido pelo preço de agora, como um preço sem preço anterior
+ */
+export type NewProduct = PriceAssessment & {
+  product: PriceAuditProduct
+  /** Data e hora do cadastro, no horário da loja (`YYYY-MM-DDTHH:mm:ss`) */
+  registeredAt: string
+  /**
+   * Quem deu o primeiro preço ao produto na loja, no dia do cadastro
+   * (`logpreco` sem preço anterior); `null` quando o VR não registrou
+   */
+  registeredBy: PriceAuditUser | null
+  /** Cadastro ativo na loja (`id_situacaocadastro = 1`) */
+  active: boolean
+  /** Preço de venda de agora; `0` é produto cadastrado sem preço */
+  priceInCents: number
+  /** Preço agendado para o dia seguinte; `null` quando não há agendamento */
+  nextDayPriceInCents: number | null
+  /** Custo com imposto de agora; `null` quando não há custo */
+  costInCents: number | null
+}
+
+export type NewProductsAudit = {
+  /** Dia do cadastro (`YYYY-MM-DD`) */
+  date: string
+  /** Produtos cadastrados no dia por status */
+  summary: Record<PriceAuditStatus, number>
+  /** Do mais grave ao menos grave e, em cada status, do cadastro mais recente */
+  products: NewProduct[]
+}
+
 export type PriceAudit = {
   /** Dia auditado (`YYYY-MM-DD`, data de movimento do VR) */
   date: string

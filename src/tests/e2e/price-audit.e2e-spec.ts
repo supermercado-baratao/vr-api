@@ -2,6 +2,7 @@ import { NestFastifyApplication } from '@nestjs/platform-fastify'
 
 import { PriceAuditRepository } from '@/modules/price-audit/price-audit.repository'
 import {
+  NewProductsAudit,
   PriceAudit,
   PriceAuditReason,
   PriceAuditStatus
@@ -23,6 +24,19 @@ const getAudit = async (query?: string) => {
   const response = await audit(query)
   expect(response.statusCode).toBe(200)
   return response.json<PriceAudit>()
+}
+
+const auditNewProducts = (query = `?date=${DAY}`) =>
+  app!.inject({
+    method: 'GET',
+    url: `/price-audit/new-products${query}`,
+    headers: { Authorization: `Bearer ${API_KEYS.sbInstagram}` }
+  })
+
+const getNewProducts = async (query?: string) => {
+  const response = await auditNewProducts(query)
+  expect(response.statusCode).toBe(200)
+  return response.json<NewProductsAudit>()
 }
 
 describe('Price audit', () => {
@@ -263,6 +277,145 @@ describe('Price audit', () => {
       const response = await app!.inject({
         method: 'GET',
         url: '/price-audit'
+      })
+      expect(response.statusCode).toBe(401)
+    })
+  })
+
+  describe('Audit the products registered on a day (GET /price-audit/new-products)', () => {
+    it('Lists the products of the day with who gave the first price', async () => {
+      await orchestrator.createUser(3, 'CARLOS', 'CARLOS LIMA')
+      await orchestrator.createProduct({
+        id: 79,
+        description: 'ARROZ TIPO 1 5KG',
+        registeredAt: `${DAY} 09:12:40`,
+        store: { price: '24.90', cost: '18.30' }
+      })
+      await orchestrator.createPriceLog({
+        productId: 79,
+        userId: 3,
+        changedAt: `${DAY} 09:13:02`,
+        previousPrice: '0.00',
+        price: '24.90',
+        cost: '18.30',
+        origin: 'CADASTRO PRODUTO'
+      })
+      // Um reajuste depois do cadastro não muda quem cadastrou
+      await orchestrator.createPriceLog({
+        productId: 79,
+        userId: 4,
+        changedAt: `${DAY} 11:00:00`,
+        previousPrice: '24.90',
+        price: '23.90'
+      })
+
+      const { date, summary, products } = await getNewProducts()
+
+      expect(date).toBe(DAY)
+      expect(summary).toEqual({ critical: 0, warning: 0, ok: 1 })
+      expect(products).toEqual([
+        {
+          product: { id: 79, description: 'ARROZ TIPO 1 5KG', unit: 'UN' },
+          registeredAt: `${DAY}T09:12:40`,
+          registeredBy: { id: 3, login: 'CARLOS', name: 'CARLOS LIMA' },
+          active: true,
+          priceInCents: 2490,
+          nextDayPriceInCents: 2490,
+          costInCents: 1830,
+          status: PriceAuditStatus.Ok,
+          reasons: [],
+          variationPercent: null,
+          marginPercent: 26.5
+        }
+      ])
+    })
+
+    it('Flags a product registered without a price or below cost', async () => {
+      await orchestrator.createProduct({
+        id: 1,
+        registeredAt: `${DAY} 08:00:00`,
+        store: { price: '0', cost: '3.00' }
+      })
+      await orchestrator.createProduct({
+        id: 2,
+        registeredAt: `${DAY} 09:00:00`,
+        store: { price: '6.90', cost: '7.20', active: false }
+      })
+      await orchestrator.createProduct({
+        id: 3,
+        registeredAt: `${DAY} 10:00:00`,
+        store: { price: '5.00' }
+      })
+
+      const { summary, products } = await getNewProducts()
+
+      expect(summary).toEqual({ critical: 1, warning: 1, ok: 1 })
+      expect(products).toMatchObject([
+        {
+          product: { id: 1 },
+          registeredBy: null,
+          priceInCents: 0,
+          status: PriceAuditStatus.Critical,
+          reasons: [PriceAuditReason.NearZeroPrice, PriceAuditReason.BelowCost],
+          marginPercent: null
+        },
+        {
+          product: { id: 2 },
+          active: false,
+          status: PriceAuditStatus.Warning,
+          reasons: [PriceAuditReason.BelowCost],
+          marginPercent: -4.3
+        },
+        { product: { id: 3 }, costInCents: null, status: PriceAuditStatus.Ok }
+      ])
+    })
+
+    it('Only lists the day and the products in the store', async () => {
+      await orchestrator.createProduct({
+        id: 1,
+        registeredAt: '2026-12-20 23:59:59'
+      })
+      await orchestrator.createProduct({
+        id: 2,
+        registeredAt: `${DAY} 00:00:00`
+      })
+      await orchestrator.createProduct({
+        id: 3,
+        registeredAt: `${DAY} 23:59:59`
+      })
+      await orchestrator.createProduct({
+        id: 4,
+        registeredAt: '2026-12-22 00:00:00'
+      })
+      await orchestrator.createProduct({
+        id: 5,
+        registeredAt: `${DAY} 12:00:00`,
+        store: null
+      })
+      await orchestrator.createProduct({
+        id: 6,
+        registeredAt: `${DAY} 12:00:00`,
+        store: { price: '5.00', storeId: 2 }
+      })
+
+      const { products } = await getNewProducts()
+
+      expect(products.map(({ product }) => product.id)).toEqual([3, 2])
+    })
+
+    it('Defaults to today in the ERP clock', async () => {
+      jest
+        .spyOn(orchestrator.get(PriceAuditRepository), 'findToday')
+        .mockResolvedValue('2026-12-20')
+
+      expect((await getNewProducts('')).date).toBe('2026-12-20')
+    })
+
+    it('Rejects an invalid date and requires an API key', async () => {
+      expect((await auditNewProducts('?date=2026-12-32')).statusCode).toBe(400)
+      const response = await app!.inject({
+        method: 'GET',
+        url: '/price-audit/new-products'
       })
       expect(response.statusCode).toBe(401)
     })
