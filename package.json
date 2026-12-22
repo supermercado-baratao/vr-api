@@ -1,6 +1,6 @@
 {
   "name": "vr-api",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "API REST somente leitura para consultar o banco do ERP VR Software",
   "author": "João Vitor",
@@ -25,6 +25,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@fastify/static": "10.1.11",
     "@nestjs/common": "12.5.0",
     "@nestjs/config": "12.1.1",
     "@nestjs/core": "12.5.0",
@@ -32,9 +33,9 @@
     "@nestjs/swagger": "12.1.2",
     "@nestjs/terminus": "12.1.0",
     "@nestjs/throttler": "6.7.1",
-    "@fastify/static": "10.1.11",
     "class-transformer": "0.5.1",
     "class-validator": "0.15.1",
+    "fast-xml-parser": "5.12.1",
     "fastify": "5.12.8",
     "nestjs-pino": "5.3.1",
     "pg": "8.23.1",

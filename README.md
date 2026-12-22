@@ -66,13 +66,16 @@ Para gerar uma chave: `openssl rand -base64 48 | tr '+/' '-_' | tr -d '='`.
 
 ## Endpoints
 
-| Método | Rota                    | Autenticação | Descrição                                                    |
-| ------ | ----------------------- | ------------ | ------------------------------------------------------------ |
-| `GET`  | `/health`               | —            | Health check (`SELECT 1` no VR)                              |
-| `GET`  | `/products`             | API key      | Busca produtos pela descrição (paginado)                     |
-| `GET`  | `/products/codes/:code` | API key      | Produto por código de barras ou código interno               |
-| `POST` | `/offers/validate`      | API key      | Confere os preços de uma oferta contra o VR (não grava nada) |
-| `GET`  | `/price-audit`          | API key      | Aponta reajustes de preço suspeitos do dia                   |
+| Método | Rota                                | Autenticação | Descrição                                                    |
+| ------ | ----------------------------------- | ------------ | ------------------------------------------------------------ |
+| `GET`  | `/health`                           | —            | Health check (`SELECT 1` no VR)                              |
+| `GET`  | `/products`                         | API key      | Busca produtos pela descrição (paginado)                     |
+| `GET`  | `/products/codes/:code`             | API key      | Produto por código de barras ou código interno               |
+| `POST` | `/offers/validate`                  | API key      | Confere os preços de uma oferta contra o VR (não grava nada) |
+| `GET`  | `/price-audit`                      | API key      | Aponta reajustes de preço suspeitos do dia                   |
+| `GET`  | `/incoming-invoices/pending`        | API key      | Notas de compra sem lançamento nem manifesto conclusivo      |
+| `GET`  | `/incoming-invoices/:accessKey`     | API key      | Uma nota recebida, com o XML lido                            |
+| `GET`  | `/incoming-invoices/:accessKey/xml` | API key      | O XML da nota, como o VR guardou                             |
 
 ### Autenticação
 
@@ -165,6 +168,18 @@ Em `scheduled` vêm os produtos ativos cujo preço agendado para o dia seguinte 
 
 O custo nunca deixa um reajuste crítico. No VR ele muitas vezes está errado, como o custo da caixa num produto vendido por unidade. Os limites, em `PRICE_AUDIT_THRESHOLDS`, foram calibrados com 180 dias de reajustes da loja: ±30% marcaria cerca de 5 reajustes por dia, a maioria legítimos, como fim de oferta, enquanto os erros reais passaram de −70%. Produtos recém-cadastrados, sem preço anterior, são conferidos só pelo preço novo e pelo custo.
 
+### Notas de compra recebidas
+
+O VR Gerenciador XML consulta a SEFAZ a cada hora (distribuição de DF-e por NSU) e guarda cada nota destinada à loja em `notaentradanfe`, **com o XML completo no banco**: não há pasta de XMLs no compartilhamento do VR. Para baixar o XML ele envia sozinho a **ciência da operação**, que não é um manifesto conclusivo, e por isso quase todas as notas ficam com `id_situacaomanifestacaonfe = 2`. O lançamento da nota no VR fica em `notaentrada`, ligado pela chave de acesso.
+
+`GET /incoming-invoices/pending?since=AAAA-MM-DD` lista as notas **pendentes**: sem lançamento em `notaentrada` e com manifestação `none` ou `acknowledged` (só ciência). Confirmação, desconhecimento e operação não realizada já são manifestos e saem da lista. Sem `since`, vale `2026-01-01`: as notas anteriores à migração do Sambanet para o VR foram lançadas no sistema antigo. A data é a de emissão do XML (`dhEmi`), não o `dataentrada` do VR, que fica de 3 dias antes até 3 meses depois dela.
+
+A lista vem da emissão mais antiga para a mais recente. Cada nota traz `ageInDays`, os dias desde a emissão no relógio do VR, e `urgent: true` acima de `URGENT_AFTER_DAYS` (30) dias. Os campos da lista são lidos do XML pelo próprio banco, sem trafegar o XML inteiro, e o fornecedor vem do cadastro `fornecedor` do VR, cujo CNPJ é sempre o do emitente.
+
+`GET /incoming-invoices/:accessKey` devolve qualquer nota recebida, pendente ou não, com `entry` (o lançamento no VR, ou `null`), `pending`, os eventos registrados em `notaentradanfeevento` e `document`, a NF-e lida do XML: emitente, destinatário, itens com impostos, totais, transporte, duplicatas, pagamentos, protocolo de autorização, notas referenciadas e informações adicionais. Valores em centavos; quantidade e preço unitário com as casas do XML. O leitor (`nfe-parser.ts`) foi conferido com as 5.460 notas de 2026 do VR: todas leram, com o total igual ao `valortotal` do VR e a soma dos itens igual ao `vProd`.
+
+`GET /incoming-invoices/:accessKey/xml` devolve o XML como o VR guardou (`application/xml`).
+
 ### Observabilidade
 
 - **Logs estruturados**: JSON via `nestjs-pino` (em development, pelo `pino-pretty`). O nível vem de `LOG_LEVEL`.
@@ -255,7 +270,9 @@ src/
 ├── modules/
 │   ├── auth/          # ApiKeyGuard (global)
 │   ├── health/        # GET /health (terminus)
+│   ├── incoming-invoice/ # notas de compra recebidas da SEFAZ
 │   ├── offer/         # conferência de ofertas
+│   ├── price-audit/   # auditoria de reajustes
 │   └── product/       # consultas de produtos
 ├── tests/             # orchestrator e testes e2e
 ├── app.module.ts      # importa os módulos e registra pipe e guards globais

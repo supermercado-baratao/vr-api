@@ -70,6 +70,62 @@ CREATE TABLE logpreco (
 );
 CREATE INDEX idx1_logpreco ON logpreco (datamovimento, id_loja, id_produto);
 
+CREATE TABLE fornecedor (
+  id integer PRIMARY KEY,
+  razaosocial varchar(40) NOT NULL,
+  nomefantasia varchar(60) NOT NULL,
+  cnpj numeric(14, 0) NOT NULL
+);
+
+CREATE TABLE situacaomanifestacaonfe (
+  id integer PRIMARY KEY,
+  descricao varchar(50) NOT NULL
+);
+
+-- Notas baixadas da SEFAZ pelo VR Gerenciador XML, com o XML completo
+-- (`nfeProc`). `id_situacaomanifestacaonfe` é a manifestação do destinatário
+CREATE TABLE notaentradanfe (
+  id serial PRIMARY KEY,
+  id_loja integer NOT NULL REFERENCES loja (id),
+  id_fornecedor integer NOT NULL REFERENCES fornecedor (id),
+  numeronota integer NOT NULL,
+  dataentrada timestamp NOT NULL,
+  xml text NOT NULL,
+  importado boolean NOT NULL,
+  chavenfe varchar(44) NOT NULL,
+  datahorarecebimento timestamp NOT NULL DEFAULT '1900-01-01 00:00:00',
+  id_situacaonfe integer NOT NULL DEFAULT 1,
+  id_situacaomanifestacaonfe integer REFERENCES situacaomanifestacaonfe (id),
+  serie varchar(4),
+  valortotal numeric(11, 2)
+);
+CREATE INDEX idx1_notaentradanfe ON notaentradanfe (id_loja, id_fornecedor, dataentrada);
+CREATE INDEX idx3_notaentradanfe ON notaentradanfe (chavenfe);
+
+CREATE TABLE notaentradanfetipoevento (
+  id integer PRIMARY KEY,
+  descricao varchar(30)
+);
+
+CREATE TABLE notaentradanfeevento (
+  id serial PRIMARY KEY,
+  id_notaentradanfe integer NOT NULL REFERENCES notaentradanfe (id),
+  id_tipoevento integer NOT NULL REFERENCES notaentradanfetipoevento (id),
+  numeroprotocolo varchar(15),
+  datahoraevento timestamp
+);
+
+-- Notas lançadas no VR. `id_situacaonotaentrada`: 0 não finalizada, 1 finalizada
+CREATE TABLE notaentrada (
+  id serial PRIMARY KEY,
+  id_loja integer NOT NULL REFERENCES loja (id),
+  numeronota integer NOT NULL,
+  id_fornecedor integer NOT NULL REFERENCES fornecedor (id),
+  dataentrada date NOT NULL,
+  id_situacaonotaentrada integer NOT NULL,
+  chavenfe varchar(44) NOT NULL DEFAULT ''
+);
+
 -- Tabelas de domínio com os valores do VR
 INSERT INTO loja (id, descricao) VALUES (1, 'LOJA 1'), (2, 'LOJA 2');
 
@@ -78,6 +134,16 @@ INSERT INTO tipoembalagem (id, descricao, descricaocompleta) VALUES
   (3, 'PT', 'PACOTE'), (4, 'KG', 'QUILO'), (5, 'FD', 'FARDO'),
   (6, 'MT', 'METRO'), (7, 'GF', 'GARRAFA'), (8, 'PC', 'PECA'),
   (9, 'LT', 'LITRO'), (14, 'BD', 'BANDEJA');
+
+INSERT INTO situacaomanifestacaonfe (id, descricao) VALUES
+  (0, 'NENHUM'), (1, 'CONFIRMACAO DA OPERACAO'), (2, 'CIENCIA DA OPERACAO'),
+  (3, 'DESCONHECIMENTO DA OPERACAO'), (4, 'OPERACAO NAO REALIZADA'),
+  (5, 'INSUCESSO NA ENTREGA DA NF-e'), (6, 'CANCELAMENTO DO INSUCESSO NA ENTREGA DA NF-e');
+
+INSERT INTO notaentradanfetipoevento (id, descricao) VALUES
+  (100, 'AUTORIZADO O USO DA NFE'), (101, 'CANCELAMENTO DE NFE'), (110, 'USO DENEGADO'),
+  (210210, 'CIÊNCIA DA EMISSÃO'), (210200, 'CONFIRMAÇÃO DA OPERAÇÃO'),
+  (210220, 'DESCONHECIMENTO DA OPERAÇÃO'), (210240, 'OPERAÇÃO NÃO REALIZADA');
 
 -- Mesmo role do VR real: somente leitura
 GRANT SELECT ON ALL TABLES IN SCHEMA public TO relatorios;
