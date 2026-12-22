@@ -11,6 +11,7 @@ import { AppConfigService, validateEnv } from '@/config/env.validation'
 import { ApiKeyGuard } from '@/modules/auth/api-key.guard'
 import { HealthModule } from '@/modules/health/health.module'
 import { OfferModule } from '@/modules/offer/offer.module'
+import { PriceAuditModule } from '@/modules/price-audit/price-audit.module'
 import { ProductModule } from '@/modules/product/product.module'
 
 const environment = process.env.NODE_ENV ?? 'development'
@@ -40,7 +41,8 @@ const environment = process.env.NODE_ENV ?? 'development'
     DatabaseModule,
     HealthModule,
     ProductModule,
-    OfferModule
+    OfferModule,
+    PriceAuditModule
   ],
   providers: [
     {

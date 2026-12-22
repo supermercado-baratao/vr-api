@@ -46,6 +46,30 @@ CREATE TABLE produtocomplemento (
 );
 CREATE UNIQUE INDEX un_produtocomplemento ON produtocomplemento (id_produto, id_loja);
 
+CREATE TABLE usuario (
+  id integer PRIMARY KEY,
+  login varchar(12) NOT NULL,
+  nome varchar(30) NOT NULL
+);
+
+-- Um registro por alteração do preço de venda. `imediato = false` é um preço
+-- agendado para o dia seguinte; `observacao` diz a origem (ADMINISTRACAO PRECO,
+-- CADASTRO PRODUTO, ...)
+CREATE TABLE logpreco (
+  id serial PRIMARY KEY,
+  id_loja integer NOT NULL REFERENCES loja (id),
+  id_produto integer NOT NULL REFERENCES produto (id),
+  id_usuario integer NOT NULL REFERENCES usuario (id),
+  datahora timestamp NOT NULL,
+  precovenda numeric(11, 2) NOT NULL,
+  precovendaanterior numeric(11, 2) NOT NULL,
+  custocomimposto numeric(13, 4) NOT NULL,
+  imediato boolean NOT NULL,
+  datamovimento date NOT NULL,
+  observacao varchar(200) DEFAULT ''
+);
+CREATE INDEX idx1_logpreco ON logpreco (datamovimento, id_loja, id_produto);
+
 -- Tabelas de domínio com os valores do VR
 INSERT INTO loja (id, descricao) VALUES (1, 'LOJA 1'), (2, 'LOJA 2');
 
